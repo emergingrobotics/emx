@@ -31,7 +31,9 @@ Either puts `emx` in `~/.cargo/bin`; add `--root ~/.local` to install into `~/.l
 
 ### Debian packages
 
-`make deb` builds `.deb` packages (`amd64` and `arm64`) of the static binary into `dist/`, which install with `sudo apt install ./dist/emx_X.Y.Z_linux_amd64.deb` and put `emx` in `/usr/bin`. We hope to publish Debian packages as a supported install route later.
+Each [release](https://github.com/emergingrobotics/emx/releases) has `.deb` packages (`amd64` and `arm64`) of the static binary. Download the one for your machine and install it with `sudo apt install ./emx_X.Y.Z_linux_amd64.deb`, which puts `emx` in `/usr/bin`. There is no apt repository yet, so upgrading means downloading the next release's package.
+
+`make deb` builds the same packages from a checkout into `dist/`.
 
 ### From a checkout
 
