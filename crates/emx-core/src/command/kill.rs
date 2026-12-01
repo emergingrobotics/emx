@@ -211,6 +211,7 @@ pub(super) fn yank(ctx: &mut CommandContext) -> Result<(), CommandError> {
         PrefixArg::Numeric(count) => count.saturating_sub(1),
     };
     ctx.this_command = YANK_UNFINISHED;
+    ctx.delete_mouse_selection()?;
     let point = ctx.point();
     push_mark(ctx, point, false, false);
     let kill = current_kill(ctx, rotation)?;
@@ -282,6 +283,7 @@ pub(crate) fn yank_from_kill_ring(
 /// is yanked, so `M-y` can replace it.
 pub(crate) fn xterm_paste(ctx: &mut CommandContext, bytes: &[u8]) -> Result<(), CommandError> {
     ctx.this_command = YANK_UNFINISHED;
+    ctx.delete_mouse_selection()?;
     let point = ctx.point();
     push_mark(ctx, point, false, false);
     ctx.kill_ring_mut().kill_new(bytes.to_vec());

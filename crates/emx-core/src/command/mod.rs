@@ -783,6 +783,7 @@ impl<'a> CommandContext<'a> {
     /// Emacs `set-marker` on `mark-marker`, without activating it.
     pub fn set_mark_position(&mut self, pos: u64) {
         let buffer = self.buffer_mut();
+        buffer.mouse_selection = false;
         match buffer.mark {
             Some(mark) => buffer.set_marker(mark, pos),
             None => buffer.mark = Some(buffer.create_marker(pos, InsertionType::StayBefore)),
@@ -802,8 +803,34 @@ impl<'a> CommandContext<'a> {
     /// Emacs `activate-mark`; does nothing without a mark.
     pub fn activate_mark(&mut self) {
         if self.mark().is_some() {
-            self.buffer_mut().mark_active = true;
+            let buffer = self.buffer_mut();
+            buffer.mark_active = true;
+            buffer.mouse_selection = false;
         }
+    }
+
+    /// Marks the active region as one the mouse made, which the next
+    /// insertion replaces.
+    pub(crate) fn mark_mouse_selection(&mut self) {
+        let active = self.region_active();
+        self.buffer_mut().mouse_selection = active;
+    }
+
+    /// Emacs `delete-selection-mode` for mouse selections: deletes a
+    /// non-empty region the mouse made, leaving point where it was, so an
+    /// insertion that follows replaces it. Returns whether it deleted.
+    pub(crate) fn delete_mouse_selection(&mut self) -> Result<bool, CommandError> {
+        if !self.buffer().mouse_selection || !self.use_region() {
+            return Ok(false);
+        }
+        self.check_editable()?;
+        let region = self.region()?;
+        self.delete_with_point(region.clone(), region.start)?;
+        self.set_point(region.start);
+        let buffer = self.buffer_mut();
+        buffer.mark_active = false;
+        buffer.mouse_selection = false;
+        Ok(true)
     }
 
     /// Emacs `deactivate-mark` called directly.

@@ -46,6 +46,7 @@ pub(super) fn self_insert_command(ctx: &mut CommandContext) -> Result<(), Comman
         })?;
     let repeat = usize::try_from(total / encoded.len() as u64)
         .expect("a total within in_memory_max fits in usize");
+    ctx.delete_mouse_selection()?;
     ctx.insert(&encoded.repeat(repeat))
 }
 
@@ -89,6 +90,7 @@ pub(super) fn newline(ctx: &mut CommandContext) -> Result<(), CommandError> {
             ))
         })?;
     let count = usize::try_from(count).expect("a count within in_memory_max fits in usize");
+    ctx.delete_mouse_selection()?;
     ctx.insert(&vec![NEWLINE; count])?;
     electric_indent_after_newline(ctx)?;
     // A language's mode indents the new line by its own rules.
@@ -238,9 +240,12 @@ fn skip_blanks_forward(text: &Text, pos: u64, limit: u64) -> Result<u64, ReadErr
     Ok(position)
 }
 
-/// `C-d`: Emacs `delete-char`. A prefix argument makes it kill. It never
-/// deletes the region.
+/// `C-d`: Emacs `delete-char`. A prefix argument makes it kill. It deletes
+/// the region only when the mouse made it, as `delete-selection-mode` does.
 pub(super) fn delete_char(ctx: &mut CommandContext) -> Result<(), CommandError> {
+    if ctx.prefix_arg == PrefixArg::None && ctx.delete_mouse_selection()? {
+        return Ok(());
+    }
     let count = ctx.prefix_arg.numeric_value();
     let kill = ctx.prefix_arg != PrefixArg::None;
     delete_chars(ctx, count, kill)

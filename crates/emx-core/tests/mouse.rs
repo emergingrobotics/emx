@@ -358,3 +358,102 @@ fn successive_drag_copies_do_not_append() {
         vec!["two".to_string(), "one".to_string()]
     );
 }
+
+// A selection the mouse made is replaced by what comes next, as with
+// Emacs `delete-selection-mode`; a keyboard region is left alone.
+
+#[test]
+fn typing_replaces_a_dragged_selection() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 4, 7, 0);
+    assert_eq!(region(&harness), Some((4, 7)));
+    harness.keys("X Y");
+    assert_eq!(harness.text(), "one XY three\n");
+    assert_eq!(harness.point(), 6);
+    assert_eq!(region(&harness), None);
+}
+
+#[test]
+fn typing_replaces_a_selection_dragged_backward() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 7, 4, 0);
+    harness.keys("X");
+    assert_eq!(harness.text(), "one X three\n");
+}
+
+#[test]
+fn a_paste_replaces_a_double_clicked_word() {
+    let mut harness = mouse_harness("|one two three\n");
+    clicks(&mut harness, 5, 0, 2);
+    assert_eq!(region(&harness), Some((4, 7)));
+    harness.paste(b"pasted");
+    assert_eq!(harness.text(), "one pasted three\n");
+    assert_eq!(harness.point(), 10);
+}
+
+#[test]
+fn a_yank_replaces_a_triple_clicked_line() {
+    let mut harness = mouse_harness("|first\nsecond\nthird\n");
+    harness.keys("C-k");
+    clicks(&mut harness, 2, 1, 3);
+    harness.keys("C-y");
+    assert_eq!(harness.text(), "\nfirstthird\n");
+}
+
+#[test]
+fn return_replaces_and_c_d_deletes_a_mouse_selection() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 3, 8, 0);
+    harness.keys("RET");
+    assert_eq!(harness.text(), "one\nthree\n");
+    drag(&mut harness, 0, 2, 1);
+    harness.keys("C-d");
+    assert_eq!(harness.text(), "one\nree\n");
+}
+
+#[test]
+fn a_right_click_extension_is_replaced_too() {
+    let mut harness = mouse_harness("one |two three\n");
+    send(
+        &mut harness,
+        report(MouseKind::Press, MouseButton::Right, 7, 0, 1),
+    );
+    harness.keys("Z");
+    assert_eq!(harness.text(), "one Z three\n");
+}
+
+#[test]
+fn moving_point_keeps_the_mouse_selection_replaceable() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 4, 7, 0);
+    harness.keys("C-f");
+    harness.keys("X");
+    assert_eq!(harness.text(), "one Xthree\n");
+}
+
+#[test]
+fn a_keyboard_region_is_not_replaced() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 4, 7, 0);
+    harness.keys("C-SPC C-f");
+    harness.keys("X");
+    assert_eq!(harness.text(), "one two Xthree\n");
+}
+
+#[test]
+fn replacing_a_mouse_selection_undoes_in_one_step() {
+    let mut harness = mouse_harness("|one two three\n");
+    drag(&mut harness, 4, 7, 0);
+    harness.keys("X");
+    harness.keys("C-/");
+    assert_eq!(harness.text(), "one two three\n");
+}
+
+#[test]
+fn a_copying_drag_is_still_replaced() {
+    let mut harness = drag_copy_harness("|one two three\n");
+    drag(&mut harness, 4, 7, 0);
+    harness.keys("X");
+    assert_eq!(harness.text(), "one X three\n");
+    assert_eq!(harness.kill_ring().first().map(String::as_str), Some("two"));
+}

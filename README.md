@@ -4,7 +4,18 @@ A fast terminal editor with Emacs keybindings, built for humans working alongsid
 
 ## Install
 
-emx runs on Linux, on x86_64 and aarch64. Install it with Homebrew.
+emx runs on Linux, on x86_64 and aarch64.
+
+### Debian and Ubuntu: install or upgrade in one step
+
+```sh
+arch=$(dpkg --print-architecture)   # amd64 or arm64
+ver=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/emergingrobotics/emx/releases/latest | sed 's|.*/v||')
+curl -fLO https://github.com/emergingrobotics/emx/releases/download/v${ver}/emx_${ver}_linux_${arch}.deb
+sudo apt install ./emx_${ver}_linux_${arch}.deb
+```
+
+This installs the newest release's `.deb` of the static binary into `/usr/bin`. There is no apt repository yet, so run the same lines again to upgrade. `make deb` builds the same packages from a checkout into `dist/`.
 
 ### Homebrew
 
@@ -28,12 +39,6 @@ cargo install --locked --git https://github.com/emergingrobotics/emx emx   # lat
 ```
 
 Either puts `emx` in `~/.cargo/bin`; add `--root ~/.local` to install into `~/.local/bin` instead. Running the same command again upgrades. If you also have the Homebrew copy, check which one runs with `type -a emx`.
-
-### Debian packages
-
-Each [release](https://github.com/emergingrobotics/emx/releases) has `.deb` packages (`amd64` and `arm64`) of the static binary. Download the one for your machine and install it with `sudo apt install ./emx_X.Y.Z_linux_amd64.deb`, which puts `emx` in `/usr/bin`. There is no apt repository yet, so upgrading means downloading the next release's package.
-
-`make deb` builds the same packages from a checkout into `dist/`.
 
 ### From a checkout
 
@@ -199,7 +204,7 @@ mouse = true
 mouse_drag_copy_region = true   # a mouse selection copies, as in a terminal
 ```
 
-With the mouse on, a click moves the cursor or selects a window, a drag selects text, double and triple clicks select a word and a line, the right button extends the selection, the wheel scrolls the window under the pointer, and dragging a modeline or border resizes windows and the file panel. Hold Shift to use the terminal's own selection. Inside tmux, also `set -g mouse on`. With `mouse_drag_copy_region = true` (Emacs `mouse-drag-copy-region`), releasing a drag, or a double or triple click, also copies the selection to the kill ring and the clipboard, as a terminal or multiplexer selection does, and flashes "Copied to clipboard" (see Clipboard).
+With the mouse on, a click moves the cursor or selects a window, a drag selects text, double and triple clicks select a word and a line, the right button extends the selection, the wheel scrolls the window under the pointer, and dragging a modeline or border resizes windows and the file panel. Hold Shift to use the terminal's own selection. Inside tmux, also `set -g mouse on`. Text you select with the mouse is replaced by whatever comes next: typing, Enter, a paste or `C-y` puts the new text in its place, and DEL or `C-d` deletes it (Emacs `delete-selection-mode`, for mouse selections only). A region set from the keyboard with `C-SPC` keeps the usual Emacs behavior. With `mouse_drag_copy_region = true` (Emacs `mouse-drag-copy-region`), releasing a drag, or a double or triple click, also copies the selection to the kill ring and the clipboard, as a terminal or multiplexer selection does, and flashes "Copied to clipboard" (see Clipboard).
 
 ### Terminals
 

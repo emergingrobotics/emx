@@ -245,6 +245,10 @@ pub struct Buffer {
     pub read_only: bool,
     pub mark: Option<MarkerId>,
     pub mark_active: bool,
+    /// The active region was made with the mouse, so the next insertion
+    /// replaces it (Emacs `delete-selection-mode`, for mouse selections
+    /// only). Any keyboard command that sets or activates the mark clears it.
+    pub mouse_selection: bool,
     pub mark_ring: VecDeque<MarkerId>,
     pub undo: UndoList,
     /// The file is being read; the buffer is read-only until it arrives.
@@ -322,6 +326,7 @@ impl Buffer {
             read_only: false,
             mark: None,
             mark_active: false,
+            mouse_selection: false,
             mark_ring: VecDeque::new(),
             undo: UndoList::new(limits),
             loading: false,

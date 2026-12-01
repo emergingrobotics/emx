@@ -237,6 +237,7 @@ impl Editor {
                 };
                 self.run_command(client_id, name, None, |ctx| {
                     select_between(ctx, pos, pos, unit);
+                    ctx.mark_mouse_selection();
                     Ok(())
                 });
                 MouseDrag::Text {
@@ -309,6 +310,7 @@ impl Editor {
                     if unit == SelectUnit::Char {
                         ctx.activate_mark();
                     }
+                    ctx.mark_mouse_selection();
                     Ok(())
                 });
             }
@@ -392,6 +394,7 @@ impl Editor {
             }
             ctx.set_point(pos);
             ctx.activate_mark();
+            ctx.mark_mouse_selection();
             Ok(())
         });
     }
