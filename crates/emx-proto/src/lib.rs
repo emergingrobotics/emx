@@ -11,7 +11,7 @@ use emx_types::{Cell, Grid, Key, MouseEvent};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const MAX_WIRE_MESSAGE: usize = 16 * 1024 * 1024;
 
 const VERSION_FIELD: &str = "v";
@@ -216,8 +216,15 @@ pub enum ExternalKind {
     Appended,
     Conflict,
     Deleted,
-    Renamed { to: WirePath },
+    Renamed {
+        to: WirePath,
+    },
     Truncated,
+    /// The change on disk was merged into the buffer's unsaved edits;
+    /// `conflicts` overlapping edits are marked in it, git style.
+    Merged {
+        conflicts: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

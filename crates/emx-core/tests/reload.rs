@@ -1,6 +1,7 @@
 //! Live reload (DESIGN sections 1 and 3): external changes to visited files
-//! are settled, classified and applied as undoable changes, or flagged as
-//! conflicts; nothing the user typed is ever lost.
+//! are settled, classified and applied as undoable changes (merged into a
+//! modified buffer), or flagged as conflicts when they cannot be merged;
+//! nothing the user typed is ever lost.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -9,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use emx_core::journal::{JournalOp, Record, RecoveredBuffer};
-use emx_core::reload::{Classification, ExternalState, Observation, classify, observe};
+use emx_core::reload::{
+    Classification, ExternalEdit, ExternalState, Observation, classify, observe,
+};
 use emx_core::testing::{Harness, write_and_replay};
 use emx_core::{ClientId, Config, Event, FileBinding, UndoEntry};
 use emx_proto::{
@@ -46,6 +49,18 @@ fn harness_with(config: Config, directory: &Path) -> Harness {
 
 fn harness_in(directory: &Path) -> Harness {
     harness_with(reload_keys(), directory)
+}
+
+/// External changes to a modified buffer are only flagged, as before
+/// automatic merging: the fallback when a merge cannot be done.
+fn no_merge_harness_in(directory: &Path) -> Harness {
+    harness_with(
+        Config {
+            merge_external: false,
+            ..reload_keys()
+        },
+        directory,
+    )
 }
 
 fn big_file_config() -> Config {
@@ -561,11 +576,11 @@ fn reload_keeps_the_point_and_start_of_every_window_by_line_context() {
 }
 
 #[test]
-fn modified_buffer_gets_conflict_not_reload() {
+fn modified_buffer_gets_conflict_when_merging_is_off() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("a.txt");
     fs::write(&path, b"alpha\n").expect("write");
-    let mut harness = harness_in(directory.path());
+    let mut harness = no_merge_harness_in(directory.path());
     visit(&mut harness, &path);
     harness.keys("x");
     replace_by_rename(&path, b"agent wrote this\n", 1);
@@ -668,7 +683,7 @@ fn keep_mine_suppresses_warning() {
     let directory = tempfile::tempdir().expect("tempdir");
     let path = directory.path().join("a.txt");
     fs::write(&path, b"alpha\n").expect("write");
-    let mut harness = harness_in(directory.path());
+    let mut harness = no_merge_harness_in(directory.path());
     visit(&mut harness, &path);
     replace_by_rename(&path, b"beta\n", 1);
     external_change(&mut harness, &path);
@@ -1361,6 +1376,17 @@ proptest! {
         };
         check_no_content_lost(config, steps)?;
     }
+
+    /// The same with merging off: a modified buffer is only flagged, and
+    /// `keep-mine` and `revert-buffer` decide.
+    #[test]
+    fn no_content_lost_without_merging(steps in proptest::collection::vec(step(), 1..24)) {
+        let config = Config {
+            merge_external: false,
+            ..reload_keys()
+        };
+        check_no_content_lost(config, steps)?;
+    }
 }
 
 fn check_no_content_lost(config: Config, steps: Vec<Step>) -> Result<(), TestCaseError> {
@@ -1507,7 +1533,7 @@ fn polled_file_shows_poll_badge_and_notice() {
 }
 
 #[test]
-fn ext_marker_only_on_buffers_not_shown() {
+fn ext_marker_stays_until_the_buffer_is_saved() {
     let directory = tempfile::tempdir().expect("tempdir");
     let a = directory.path().join("a.txt");
     let b = directory.path().join("b.txt");
@@ -1524,7 +1550,11 @@ fn ext_marker_only_on_buffers_not_shown() {
     harness.fire_timers();
     assert_eq!(harness.buffer_text("a.txt").as_deref(), Some("a two\n"));
     assert_eq!(harness.buffer_text("b.txt").as_deref(), Some("b two\n"));
-    assert!(!modeline(&harness).contains("[ext]"), "b.txt is shown");
+    assert!(
+        modeline(&harness).contains("[ext]"),
+        "b.txt was changed from outside while shown: {}",
+        modeline(&harness)
+    );
     visit(&mut harness, &a);
     assert!(
         modeline(&harness).contains("[ext]"),
@@ -1532,7 +1562,13 @@ fn ext_marker_only_on_buffers_not_shown() {
         modeline(&harness)
     );
     harness.keys("C-f");
-    assert!(!modeline(&harness).contains("[ext]"), "seen now");
+    assert!(
+        modeline(&harness).contains("[ext]"),
+        "a key does not acknowledge it"
+    );
+    harness.keys("C-x C-s");
+    assert_eq!(harness.echo(), "(No changes need to be saved)");
+    assert!(!modeline(&harness).contains("[ext]"), "a save does");
 }
 
 #[test]
@@ -1631,6 +1667,235 @@ fn summary_keeps_the_conflicts_of_its_round() {
     );
     assert_eq!(
         harness.buffer_text("x.txt").as_deref(),
-        Some("mine x.txt before\n")
+        Some("<<<<<<< buffer\nmine x.txt before\n=======\nafter\n>>>>>>> disk\n")
+    );
+}
+
+// ---- Automatic merge of external changes (DESIGN section 3) ------------
+
+fn external_edit(harness: &Harness) -> Option<ExternalEdit> {
+    harness
+        .buffer()
+        .file
+        .as_ref()
+        .expect("visits a file")
+        .external_edit
+}
+
+#[test]
+fn modified_buffer_merges_separate_changes() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"one\ntwo\nthree\nfour\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    harness.keys("x");
+    replace_by_rename(&path, b"one\ntwo\nthree\nFOUR\nfive\n", 1);
+    external_change(&mut harness, &path);
+    assert_eq!(
+        harness.text(),
+        "xone\ntwo\nthree\nFOUR\nfive\n",
+        "the agent's change is in, and so is the user's"
+    );
+    assert!(
+        harness.buffer().is_modified(),
+        "the file lacks the user's edit"
+    );
+    assert_eq!(harness.point(), 1, "point stays after what was typed");
+    assert_eq!(external(&harness), ExternalState::Clean);
+    assert_eq!(external_edit(&harness), Some(ExternalEdit::Applied));
+    assert!(
+        modeline(&harness).contains("[ext]"),
+        "{}",
+        modeline(&harness)
+    );
+    assert!(!modeline(&harness).contains("[CONFLICT]"));
+    assert!(has_reload_entry(&harness));
+
+    // The buffer now builds on the new file: saving does not ask.
+    harness.keys("C-x C-s");
+    assert_eq!(harness.echo(), format!("Wrote {}", path.display()));
+    assert_eq!(
+        fs::read(&path).expect("read"),
+        b"xone\ntwo\nthree\nFOUR\nfive\n"
+    );
+    assert!(!modeline(&harness).contains("[ext]"), "a save clears it");
+    assert_eq!(external_edit(&harness), None);
+}
+
+#[test]
+fn overlapping_edits_get_git_conflict_markers() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"keep\nshared\nkeep\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    harness.keys("C-n C-e");
+    harness.type_text(" mine");
+    replace_by_rename(&path, b"keep\nshared theirs\nkeep\n", 1);
+    external_change(&mut harness, &path);
+    assert_eq!(
+        harness.text(),
+        "keep\n<<<<<<< buffer\nshared mine\n=======\nshared theirs\n>>>>>>> disk\nkeep\n"
+    );
+    assert!(harness.buffer().is_modified());
+    assert_eq!(external_edit(&harness), Some(ExternalEdit::Conflicts(1)));
+    assert!(
+        modeline(&harness).contains("[ext: 1 conflict]"),
+        "{}",
+        modeline(&harness)
+    );
+    assert_eq!(
+        harness.echo(),
+        "Merged the change on disk into a.txt: 1 conflict marked with <<<<<<< in the buffer"
+    );
+
+    // One undo takes the merge back; the text then predates the file.
+    harness.keys("C-/");
+    assert_eq!(harness.text(), "keep\nshared mine\nkeep\n");
+    assert!(
+        harness
+            .buffer()
+            .file
+            .as_ref()
+            .expect("file")
+            .content_predates_disk
+    );
+}
+
+#[test]
+fn a_merge_equal_to_the_file_is_a_plain_reload() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"a\nb\nc\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    // The user makes the same edit the agent makes, among others.
+    harness.keys("C-n C-d");
+    harness.type_text("B");
+    replace_by_rename(&path, b"a\nB\nc\nd\n", 1);
+    external_change(&mut harness, &path);
+    assert_eq!(harness.text(), "a\nB\nc\nd\n");
+    assert!(!harness.buffer().is_modified(), "the buffer is the file");
+    assert!(modeline(&harness).contains("[ext]"));
+}
+
+#[test]
+fn typing_while_a_merge_runs_merges_again() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"one\ntwo\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    harness.keys("x");
+    replace_by_rename(&path, b"one\ntwo\nthree\n", 1);
+    harness.hold_loads();
+    external_change(&mut harness, &path);
+    harness.keys("y");
+    harness.release_loads();
+    assert_eq!(harness.text(), "xyone\ntwo\n", "a stale merge is dropped");
+    harness.fire_timers();
+    harness.fire_timers();
+    assert_eq!(harness.text(), "xyone\ntwo\nthree\n");
+}
+
+#[test]
+fn repeated_agent_writes_merge_against_the_last_one() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"a\nb\nc\nd\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    harness.keys("x");
+    replace_by_rename(&path, b"a\nb\nc\nD\n", 1);
+    external_change(&mut harness, &path);
+    assert_eq!(harness.text(), "xa\nb\nc\nD\n");
+    // The second write builds on the first; only its own change is new.
+    replace_by_rename(&path, b"a\nb\nC\nD\n", 2);
+    external_change(&mut harness, &path);
+    assert_eq!(harness.text(), "xa\nb\nC\nD\n");
+    assert_eq!(external_edit(&harness), Some(ExternalEdit::Applied));
+}
+
+#[test]
+fn a_file_too_large_to_merge_is_flagged() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"alpha\n").expect("write");
+    let mut harness = harness_with(
+        Config {
+            in_memory_max: 8,
+            ..reload_keys()
+        },
+        directory.path(),
+    );
+    visit(&mut harness, &path);
+    harness.keys("x");
+    replace_by_rename(&path, b"a much longer agent rewrite\n", 1);
+    external_change(&mut harness, &path);
+    assert_eq!(harness.text(), "xalpha\n", "never touched");
+    assert!(matches!(external(&harness), ExternalState::Conflict { .. }));
+    assert!(modeline(&harness).contains("[CONFLICT]"));
+}
+
+#[test]
+fn merges_are_journaled_so_recovery_is_exact() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let journals = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"one\ntwo\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    harness.keys("x");
+    let mut ops = harness.journal_ops();
+    replace_by_rename(&path, b"one\ntwo\nthree\n", 1);
+    external_change(&mut harness, &path);
+    harness.keys("C-e y");
+    ops.extend(harness.journal_ops());
+    let recovered =
+        write_and_replay(&journals.path().join("journal"), ops, &reload_keys()).expect("replay");
+    let texts: Vec<String> = recovered
+        .iter()
+        .filter_map(|buffer| match buffer {
+            RecoveredBuffer::Rebuilt {
+                text,
+                path: Some(rebuilt),
+                ..
+            } if *rebuilt == path => {
+                let mut bytes = Vec::new();
+                text.read(0..text.len(), &mut bytes).expect("read");
+                Some(String::from_utf8(bytes).expect("utf-8"))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["xoney\ntwo\nthree\n".to_string()]);
+}
+
+#[test]
+fn merges_are_reported_to_event_subscribers() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("a.txt");
+    fs::write(&path, b"line\n").expect("write");
+    let mut harness = harness_in(directory.path());
+    visit(&mut harness, &path);
+    let cli = harness.attach(ClientKind::Cli);
+    let id = harness.request(cli, Request::SubscribeEvents);
+    assert_eq!(answer(&mut harness, cli, id), Ok(Response::Ok));
+    harness.keys("x");
+    replace_by_rename(&path, b"LINE\n", 1);
+    external_change(&mut harness, &path);
+    let messages = harness.take_messages(cli);
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            ServerMsg::Event {
+                event: EditorEvent::ExternalChange {
+                    kind: ExternalKind::Merged { conflicts: 1 },
+                    ..
+                }
+            }
+        )),
+        "{messages:?}"
     );
 }

@@ -502,12 +502,7 @@ impl Harness {
             }
             Effect::Reload(job) if self.hold_loads => self.held_reloads.push(job),
             Effect::Reload(job) => {
-                let result = reload::reload_file(
-                    &job.path,
-                    self.editor.config(),
-                    &job.previous,
-                    &job.anchors,
-                );
+                let result = reload::run_reload(&job, self.editor.config());
                 return Some(Event::Reloaded {
                     buffer: job.buffer,
                     result,
@@ -675,8 +670,7 @@ impl Harness {
             self.handle(loaded);
         }
         for job in std::mem::take(&mut self.held_reloads) {
-            let result =
-                reload::reload_file(&job.path, self.editor.config(), &job.previous, &job.anchors);
+            let result = reload::run_reload(&job, self.editor.config());
             self.handle(Event::Reloaded {
                 buffer: job.buffer,
                 result,

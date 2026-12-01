@@ -117,7 +117,7 @@ pub enum Event {
         buffer: BufferId,
         result: Result<Observation, String>,
     },
-    /// The result of an `Effect::Reload`, as `reload::reload_file` returned
+    /// The result of an `Effect::Reload`, as `reload::run_reload` returned
     /// it.
     Reloaded {
         buffer: BufferId,
@@ -263,7 +263,7 @@ pub enum Effect {
         path: PathBuf,
         old_len: Option<u64>,
     },
-    /// Read the file again with `reload::reload_file` and deliver
+    /// Read the file again with `reload::run_reload` and deliver
     /// `Event::Reloaded`.
     Reload(ReloadJob),
     /// Read the bytes an append added with `reload::read_appended` and
@@ -332,6 +332,8 @@ pub struct ReloadJob {
     pub previous: Text,
     /// Window points and starts in `previous`.
     pub anchors: Vec<u64>,
+    /// For a merge: the text of the version `previous` was based on.
+    pub base: Option<Text>,
 }
 
 impl PartialEq for ReloadJob {
@@ -340,6 +342,11 @@ impl PartialEq for ReloadJob {
             && self.path == other.path
             && self.previous.same_root(&other.previous)
             && self.anchors == other.anchors
+            && match (&self.base, &other.base) {
+                (Some(left), Some(right)) => left.same_root(right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

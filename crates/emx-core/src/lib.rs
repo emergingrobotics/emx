@@ -17,6 +17,7 @@ pub mod journal;
 mod keymap;
 mod killring;
 mod marker;
+pub mod merge;
 mod minibuffer;
 mod paren;
 pub mod patch;

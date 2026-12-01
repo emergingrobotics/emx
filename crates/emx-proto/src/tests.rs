@@ -148,6 +148,10 @@ fn server_messages() -> Vec<ServerMsg> {
             path: wire("/e"),
             kind: ExternalKind::Truncated,
         },
+        EditorEvent::ExternalChange {
+            path: wire("/e"),
+            kind: ExternalKind::Merged { conflicts: 2 },
+        },
         EditorEvent::CursorMoved {
             client: 1,
             path: Some(wire("/c")),
@@ -226,12 +230,12 @@ fn every_message_has_version() {
 
 #[test]
 fn wrong_version_rejected() {
-    // A peer from before version 2 (an old server still running after an
+    // A peer from before version 3 (an old server still running after an
     // upgrade) is refused, not misread.
-    let line = b"{\"v\":1,\"type\":\"bell\"}\n".to_vec();
+    let line = b"{\"v\":2,\"type\":\"bell\"}\n".to_vec();
     let mut reader = LineReader::new(Cursor::new(line));
     match reader.read_msg::<ServerMsg>() {
-        Err(ProtoError::Version { got: 1, want: 2 }) => {}
+        Err(ProtoError::Version { got: 2, want: 3 }) => {}
         other => panic!("unexpected {other:?}"),
     }
 }

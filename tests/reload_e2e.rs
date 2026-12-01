@@ -328,14 +328,20 @@ fn git_checkout_multi_file_single_summary() {
     }
     session.terminal.pump(Duration::ZERO);
     assert_eq!(summaries, vec![summary.to_string()], "one summary");
-    // The shown buffer was seen changing; b.rs was not, and says so once
-    // it is shown, until the user acts in it.
-    assert!(!session.terminal.modeline().contains("[ext]"));
+    // Every buffer an outside writer changed says so, shown or not,
+    // until the user saves it.
+    assert!(session.terminal.modeline().contains("[ext]"));
     session.terminal.open(&paths[1]);
     session.terminal.wait_text("b.rs on the branch");
     let modeline = session.wait_modeline_with("b.rs");
     assert!(modeline.contains("[ext]"), "{modeline}");
     session.terminal.keys("C-g");
+    session.terminal.pump(QUIET);
+    assert!(
+        session.terminal.modeline().contains("[ext]"),
+        "a key keeps it"
+    );
+    session.terminal.keys("C-x C-s");
     session
         .terminal
         .wait_screen(|screen| !screen[usize::from(ROWS) - 2].contains("[ext]"));
@@ -367,25 +373,34 @@ fn own_save_no_reload_loop() {
 }
 
 #[test]
-fn conflict_badge_on_modified() {
+fn modified_buffer_merges_with_conflict_markers() {
     let mut session = Session::start();
-    let path = session.open("mine.txt", "shared\n");
+    let path = session.open("mine.txt", "shared\nuntouched\n\nend\n");
     session.terminal.wait_text("shared");
     session.terminal.type_text("my edit ");
     session.terminal.wait_text("my edit shared");
-    atomic_replace(&path, "agent version\n");
-    let modeline = session.wait_modeline_with("[CONFLICT]");
-    assert!(modeline.contains("**"), "{modeline}");
+    atomic_replace(&path, "agent version\nuntouched\n\nend by agent\n");
+    let modeline = session.wait_modeline_with("[ext: 1 conflict]");
+    assert!(modeline.contains("**"), "still modified: {modeline}");
     session
         .terminal
-        .wait_screen(|screen| echo(screen).contains("mine.txt changed on disk"));
-    session.events.wait(&path, &ExternalKind::Conflict);
+        .wait_screen(|screen| echo(screen).contains("1 conflict marked with <<<<<<<"));
+    session
+        .events
+        .wait(&path, &ExternalKind::Merged { conflicts: 1 });
     assert_eq!(
         text_rows(&session.terminal.screen()),
-        lines("my edit shared\n"),
-        "a modified buffer is never reloaded"
+        lines(
+            "<<<<<<< buffer\nmy edit shared\n=======\nagent version\n>>>>>>> disk\n\
+             untouched\n\nend by agent\n"
+        ),
+        "both sides are in the buffer, nothing for the user to do"
     );
-    assert_eq!(fs::read_to_string(&path).expect("file"), "agent version\n");
+    assert_eq!(
+        fs::read_to_string(&path).expect("file"),
+        "agent version\nuntouched\n\nend by agent\n",
+        "the file is not written on anyone's behalf"
+    );
 }
 
 #[test]

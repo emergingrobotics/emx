@@ -259,7 +259,7 @@ fn run(job: Job, config: &Config, deliver: &Deliver) -> Option<Event> {
         }),
         Job::Reload(job) => Some(Event::Reloaded {
             buffer: job.buffer,
-            result: reload::reload_file(&job.path, config, &job.previous, &job.anchors),
+            result: reload::run_reload(&job, config),
         }),
         Job::ReadAppend {
             buffer,

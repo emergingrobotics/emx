@@ -7,7 +7,7 @@ use slotmap::SlotMap;
 
 use crate::faces::FaceSpans;
 use crate::marker::{InsertionType, Marker, MarkerId};
-use crate::reload::ExternalState;
+use crate::reload::{ExternalEdit, ExternalState};
 use crate::undo::{ChangeContext, UndoLimits, UndoList};
 
 slotmap::new_key_type! {
@@ -38,6 +38,13 @@ pub struct FileBinding {
     /// A reload was undone: the text is older than the file, so a save
     /// would overwrite newer changes made on disk.
     pub content_predates_disk: bool,
+    /// The text of the `identity` version, the base a change on disk is
+    /// merged against; `None` when it is not known (a buffer restored
+    /// from its journal).
+    pub base: Option<Text>,
+    /// External changes put into the buffer since it was last saved, for
+    /// the modeline's `[ext]`.
+    pub external_edit: Option<ExternalEdit>,
 }
 
 impl FileBinding {
@@ -53,17 +60,20 @@ impl FileBinding {
             own_save_identity: None,
             polled: false,
             content_predates_disk: false,
+            base: None,
+            external_edit: None,
         }
     }
 }
 
 impl PartialEq for FileBinding {
     fn eq(&self, other: &Self) -> bool {
-        let same_previous = match (&self.previous_text, &other.previous_text) {
+        let same = |left: &Option<Text>, right: &Option<Text>| match (left, right) {
             (Some(left), Some(right)) => left.same_root(right),
             (None, None) => true,
             _ => false,
         };
+        let same_previous = same(&self.previous_text, &other.previous_text);
         self.path == other.path
             && self.identity == other.identity
             && self.saving == other.saving
@@ -74,6 +84,8 @@ impl PartialEq for FileBinding {
             && self.own_save_identity == other.own_save_identity
             && self.polled == other.polled
             && self.content_predates_disk == other.content_predates_disk
+            && same(&self.base, &other.base)
+            && self.external_edit == other.external_edit
     }
 }
 

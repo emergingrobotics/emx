@@ -2,9 +2,11 @@
 //! poller event makes the editor look at the file (`Effect::Observe`);
 //! a change is waited out until two looks a settle window apart agree;
 //! the settled change is then classified and applied: an unmodified
-//! buffer follows an append or is reloaded, both as undoable changes, and
-//! a modified buffer is never touched but flagged as a conflict. All file
-//! reads happen in effects; nothing here blocks on I/O.
+//! buffer follows an append or is reloaded, and a modified buffer has the
+//! change merged into its edits, overlaps marked as git-style conflicts;
+//! all of them are undoable changes. A modified buffer that cannot be
+//! merged is never touched but flagged as a conflict. All file reads and
+//! merges happen in effects; nothing here blocks on I/O.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -21,7 +23,8 @@ use crate::diff::{DiffJob, DiffRequester, DiffSide};
 use crate::event::{ClientId, Effect, ReloadJob, TimerId};
 use crate::marker::MarkerId;
 use crate::reload::{
-    AppendRead, AppendedBytes, Classification, ExternalState, Observation, Reloaded, classify,
+    AppendRead, AppendedBytes, Classification, ExternalEdit, ExternalState, MergeOutcome,
+    Observation, Reloaded, classify, merged_text,
 };
 use crate::render::PrefetchRequest;
 use crate::undo::UndoEntry;
@@ -111,6 +114,8 @@ pub(crate) fn reload_summary(
 pub(super) enum ReloadReason {
     /// A settled external change to an unmodified buffer.
     Automatic,
+    /// A settled external change to a modified buffer, merged into it.
+    Merge,
     /// `revert-buffer`, confirmed: the user's edits may be discarded.
     Revert(Option<ClientId>),
     /// `emx reload`.
@@ -376,7 +381,7 @@ impl Editor {
             }
         }
         if self.buffers[buffer].is_modified() {
-            self.conflict(buffer, identity);
+            self.merge_or_flag(buffer, identity);
             return;
         }
         match classification {
@@ -388,6 +393,27 @@ impl Editor {
                 self.start_reload(buffer, ReloadReason::Automatic);
             }
             _ => self.start_reload(buffer, ReloadReason::Automatic),
+        }
+    }
+
+    /// A modified buffer whose file changed to `disk`: the change is merged
+    /// into it on a worker when it can be, else the buffer is flagged.
+    fn merge_or_flag(&mut self, buffer: BufferId, disk: FileIdentity) {
+        let limit = self.config.in_memory_max;
+        let target = &self.buffers[buffer];
+        let binding = target.file.as_ref().expect("merged buffers visit a file");
+        let mergeable = self.config.merge_external
+            && disk.size <= limit
+            && target.text.len() <= limit
+            && target.text.retired_pieces().is_empty()
+            && binding
+                .base
+                .as_ref()
+                .is_some_and(|base| base.len() <= limit && base.retired_pieces().is_empty());
+        if mergeable {
+            self.start_reload(buffer, ReloadReason::Merge);
+        } else {
+            self.conflict(buffer, disk);
         }
     }
 
@@ -622,6 +648,8 @@ impl Editor {
         binding.external = ExternalState::Clean;
         binding.previous_text = Some(previous);
         binding.content_predates_disk = false;
+        binding.base = Some(text.clone());
+        binding.external_edit = Some(ExternalEdit::and_then(binding.external_edit, 0));
         self.journal_outbox.reloaded(buffer, identity, text);
         if needs_index {
             self.start_indexing(buffer);
@@ -702,6 +730,20 @@ impl Editor {
         markers
     }
 
+    /// The start markers of every window showing the buffer or
+    /// remembering it.
+    fn window_start_markers(&self, buffer: BufferId) -> Vec<MarkerId> {
+        let mut starts: Vec<MarkerId> = self
+            .clients
+            .values()
+            .flat_map(|client| client.frame.windows.values())
+            .filter(|window| window.buffer == buffer)
+            .map(|window| window.start)
+            .collect();
+        starts.extend(self.prev_buffer_entries(buffer).map(|entry| entry.start));
+        starts
+    }
+
     /// Every window's remembered start and point for the buffer.
     fn prev_buffer_entries(&self, buffer: BufferId) -> impl Iterator<Item = PrevBuffer> + '_ {
         self.clients
@@ -734,7 +776,7 @@ impl Editor {
         if let Some(request) = self.reloading.get_mut(&buffer) {
             // A reload is already reading the file; a revert or request
             // rides on it.
-            if reason != ReloadReason::Automatic {
+            if matches!(reason, ReloadReason::Revert(_) | ReloadReason::Request) {
                 request.reason = reason;
             }
             return;
@@ -753,6 +795,10 @@ impl Editor {
             .path
             .clone();
         let anchors = markers.iter().map(|(_, pos)| *pos).collect();
+        let base = match reason {
+            ReloadReason::Merge => target.file.as_ref().and_then(|file| file.base.clone()),
+            _ => None,
+        };
         self.reloading.insert(
             buffer,
             ReloadRequest {
@@ -766,6 +812,7 @@ impl Editor {
             path,
             previous,
             anchors,
+            base,
         }));
     }
 
@@ -783,7 +830,9 @@ impl Editor {
                 (ReloadReason::Revert(Some(client)), Some(message)) => {
                     self.fail(client, &CommandError::User(message));
                 }
-                (ReloadReason::Automatic, Some(message)) => self.notify_all(message),
+                (ReloadReason::Automatic | ReloadReason::Merge, Some(message)) => {
+                    self.notify_all(message)
+                }
                 _ => {}
             }
         }
@@ -821,14 +870,35 @@ impl Editor {
         };
         self.retire_if_rewritten(buffer, &request.previous, &reloaded, identity);
         match request.reason {
-            ReloadReason::Automatic if changed_meanwhile || modified => {
+            ReloadReason::Automatic | ReloadReason::Merge if changed_meanwhile => {
                 // Typed into while it was read: never replace the edits.
-                if modified {
-                    self.conflict(buffer, identity);
-                } else {
-                    self.reload_recheck.insert(buffer);
-                }
+                // The file is looked at again, and the change merged into
+                // the text the buffer has now.
+                self.reload_recheck.insert(buffer);
                 return Err(ReloadFailure::Modified);
+            }
+            ReloadReason::Automatic if modified => {
+                self.reload_recheck.insert(buffer);
+                return Err(ReloadFailure::Modified);
+            }
+            ReloadReason::Merge => {
+                let outcome = reloaded.merge.clone();
+                match outcome {
+                    Some(MergeOutcome::Merged { bytes, conflicts }) => {
+                        self.apply_merge(buffer, request, reloaded, identity, &bytes, &conflicts);
+                        return Ok(());
+                    }
+                    Some(MergeOutcome::Disk) => {}
+                    Some(MergeOutcome::Failed(message)) => {
+                        self.log_message(&format!("{name}: no merge: {message}"));
+                        self.conflict(buffer, identity);
+                        return Err(ReloadFailure::Modified);
+                    }
+                    None => {
+                        self.conflict(buffer, identity);
+                        return Err(ReloadFailure::Modified);
+                    }
+                }
             }
             ReloadReason::Request if modified => return Err(ReloadFailure::Modified),
             ReloadReason::Revert(_) | ReloadReason::Request if changed_meanwhile => {
@@ -897,10 +967,11 @@ impl Editor {
         target.undo.boundary(point);
         target.undo.record_reload();
         target.apply_replace_all(text.clone(), &mut Unjournaled);
+        let length = target.text.len();
         for (marker, position) in unmoved {
-            target.set_marker(marker, position);
+            target.set_marker(marker, position.min(length));
         }
-        let point_after = point.min(target.text.len());
+        let point_after = point.min(length);
         target.undo.boundary(point_after);
         target.set_unmodified();
         target.coding = loaded.coding;
@@ -913,12 +984,31 @@ impl Editor {
         binding.external = ExternalState::Clean;
         binding.previous_text = Some(request.previous.clone());
         binding.content_predates_disk = false;
+        binding.base = Some(text.clone());
+        // A revert is the user's own doing; anything else came from outside.
+        binding.external_edit = match request.reason {
+            ReloadReason::Revert(_) => None,
+            _ => Some(ExternalEdit::and_then(binding.external_edit, 0)),
+        };
         self.journal_outbox.reloaded(buffer, identity, text);
         if loaded.needs_index {
             self.start_indexing(buffer);
         }
+        self.follow_first_change(buffer, reloaded.first_change);
+        self.external_change_event(buffer, ExternalKind::Reloaded);
+        if matches!(
+            request.reason,
+            ReloadReason::Automatic | ReloadReason::Merge
+        ) {
+            self.join_reload_round(buffer, false);
+        }
+    }
+
+    /// Follow-edit mode: every window on the buffer goes to the first
+    /// line the reload or merge changed.
+    fn follow_first_change(&mut self, buffer: BufferId, first_change: Option<u64>) {
         if self.follow_edit
-            && let Some(first) = reloaded.first_change
+            && let Some(first) = first_change
         {
             let points: Vec<MarkerId> = self
                 .clients
@@ -931,10 +1021,78 @@ impl Editor {
                 self.buffers[buffer].set_marker(marker, first);
             }
         }
-        self.external_change_event(buffer, ExternalKind::Reloaded);
-        if request.reason == ReloadReason::Automatic {
-            self.join_reload_round(buffer, false);
+    }
+
+    /// Puts the merge of the buffer's edits with the file's `identity`
+    /// version into the buffer, as one undoable change. The buffer stays
+    /// modified: it holds edits the file does not. The merged text is
+    /// journaled like any replacement of the whole text, so a crash keeps
+    /// it.
+    fn apply_merge(
+        &mut self,
+        buffer: BufferId,
+        request: &ReloadRequest,
+        reloaded: Reloaded,
+        identity: FileIdentity,
+        bytes: &Arc<[u8]>,
+        conflict_ranges: &[std::ops::Range<u64>],
+    ) {
+        let conflicts = conflict_ranges.len();
+        let starts = self.window_start_markers(buffer);
+        let text = merged_text(bytes);
+        let disk = Text::from_original(reloaded.loaded.sources.clone());
+        let point = self.reload_boundary_point(buffer);
+        let target = &mut self.buffers[buffer];
+        let unmoved: Vec<(MarkerId, u64)> = request
+            .markers
+            .iter()
+            .zip(&reloaded.anchors)
+            .filter(|((marker, old), _)| target.marker_position(*marker) == Some(*old))
+            .map(|((marker, _), new)| (*marker, *new))
+            .collect();
+        target.undo.boundary(point);
+        target.undo.record_reload();
+        target.apply_replace_all(text, &mut self.journal_outbox);
+        let length = target.text.len();
+        for (marker, position) in unmoved {
+            // A window does not start inside a conflict, where its
+            // `<<<<<<<` line would be out of sight.
+            let position = if starts.contains(&marker) {
+                conflict_ranges
+                    .iter()
+                    .find(|range| range.start < position && position < range.end)
+                    .map_or(position, |range| range.start)
+            } else {
+                position
+            };
+            target.set_marker(marker, position.min(length));
         }
+        target.undo.boundary(point.min(length));
+        let name = target.name.clone();
+        self.note_changed(buffer);
+        let binding = self.binding_mut(buffer);
+        binding.identity = Some(identity);
+        binding.tail_hash = reloaded.loaded.tail_hash;
+        binding.external = ExternalState::Clean;
+        binding.previous_text = Some(request.previous.clone());
+        binding.content_predates_disk = false;
+        binding.base = Some(disk);
+        binding.external_edit = Some(ExternalEdit::and_then(binding.external_edit, conflicts));
+        self.follow_first_change(buffer, reloaded.first_change);
+        if conflicts > 0 {
+            let plural = if conflicts == 1 { "" } else { "s" };
+            self.notify_all(format!(
+                "Merged the change on disk into {name}: {conflicts} conflict{plural} \
+                 marked with <<<<<<< in the buffer"
+            ));
+        }
+        self.external_change_event(
+            buffer,
+            ExternalKind::Merged {
+                conflicts: u32::try_from(conflicts).unwrap_or(u32::MAX),
+            },
+        );
+        self.join_reload_round(buffer, conflicts > 0);
     }
 
     /// An `emx reload` request starts the one reload path; the reply waits
@@ -1183,16 +1341,17 @@ impl Editor {
         if round.timer != id {
             return;
         }
-        let in_flight = self
-            .reloading
-            .values()
-            .any(|request| request.reason == ReloadReason::Automatic)
-            || self.buffers.values().any(|buffer| {
-                buffer
-                    .file
-                    .as_ref()
-                    .is_some_and(|file| matches!(file.external, ExternalState::Settling { .. }))
-            });
+        let in_flight = self.reloading.values().any(|request| {
+            matches!(
+                request.reason,
+                ReloadReason::Automatic | ReloadReason::Merge
+            )
+        }) || self.buffers.values().any(|buffer| {
+            buffer
+                .file
+                .as_ref()
+                .is_some_and(|file| matches!(file.external, ExternalState::Settling { .. }))
+        });
         if in_flight && round.extensions < RELOAD_ROUND_EXTENSIONS {
             round.extensions += 1;
             let timer = self.set_timer(TimerPurpose::ReloadSummary, self.config.settle_window_ms);

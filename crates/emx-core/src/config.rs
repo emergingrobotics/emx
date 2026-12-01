@@ -54,6 +54,9 @@ pub const COMPLETION_ROWS: u64 = 10;
 /// Widest `completion_rows` accepted from config; a terminal is never this
 /// tall.
 pub const COMPLETION_ROWS_MAX: u64 = 1000;
+/// An external change to a modified buffer is merged into it (DESIGN
+/// section 3); off, the buffer is only flagged as in conflict.
+pub const MERGE_EXTERNAL: bool = true;
 /// Mouse reporting is off until asked for: it takes over the terminal's
 /// own drag-to-select, as Emacs `-nw` leaves `xterm-mouse-mode` off.
 pub const MOUSE: bool = false;
@@ -140,6 +143,7 @@ pub struct Config {
     pub in_memory_max: u64,
     pub block_cache_bytes: u64,
     pub settle_window_ms: u64,
+    pub merge_external: bool,
     pub poll_interval_ms: u64,
     pub journal_fsync_ms: u64,
     pub journal_snapshot_max: u64,
@@ -195,6 +199,7 @@ impl Default for Config {
             in_memory_max: IN_MEMORY_MAX,
             block_cache_bytes: BLOCK_CACHE_BYTES,
             settle_window_ms: SETTLE_WINDOW_MS,
+            merge_external: MERGE_EXTERNAL,
             poll_interval_ms: POLL_INTERVAL_MS,
             journal_fsync_ms: JOURNAL_FSYNC_MS,
             journal_snapshot_max: JOURNAL_SNAPSHOT_MAX,
@@ -536,6 +541,7 @@ mod tests {
              highlight_max_line = 27\nshow_paren_mode = false\nshow_paren_max_distance = 28\n\
              osc52_clipboard = false\nosc52_max_bytes = 29\nclipboard_notice_ms = 0\ntheme = \"light\"\n\
              require_final_newline = true\ndelete_trailing_whitespace = true\n\
+             merge_external = false\n\
              [faces]\nkeyword = \"1;34\"\n[file_types.go]\nindent_tabs_mode = true\n",
         )
         .expect("valid config");
@@ -546,6 +552,7 @@ mod tests {
             search_match_cap: 3,
             append_tail_hash_bytes: 4,
             settle_window_ms: 5,
+            merge_external: false,
             poll_interval_ms: 6,
             journal_fsync_ms: 7,
             journal_snapshot_max: 8,
@@ -610,6 +617,7 @@ mod tests {
         assert_eq!(config.append_tail_hash_bytes, 64 * 1024);
         assert_eq!(config.echo_keystrokes_ms, 1000);
         assert_eq!(config.cursor_event_interval_ms, 50);
+        assert!(config.merge_external);
         assert!(config.validate().is_ok());
     }
 

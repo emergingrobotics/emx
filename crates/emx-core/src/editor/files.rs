@@ -889,6 +889,7 @@ impl Editor {
             .expect("a loading buffer visits a file");
         binding.identity = loaded.identity;
         binding.tail_hash = loaded.tail_hash;
+        binding.base = loaded.identity.is_some().then(|| target.text.clone());
         let exists = loaded.identity.is_some();
         // Emacs `after-find-file`.
         target.read_only = !loaded.writable;
@@ -1065,6 +1066,10 @@ impl Editor {
         };
         // A file that does not exist is written even when unmodified.
         if !target.is_modified() && file.path.exists() {
+            // Saying "saved" is also how the user acknowledges `[ext]`.
+            if let Some(binding) = self.buffers[buffer].file.as_mut() {
+                binding.external_edit = None;
+            }
             self.set_echo(client, "(No changes need to be saved)".to_string());
             return Ok(());
         }
@@ -1869,6 +1874,9 @@ impl Editor {
         binding.own_save_identity = Some(identity);
         binding.external = ExternalState::Clean;
         binding.content_predates_disk = false;
+        // The saved text is what a later change on disk is merged against.
+        binding.base = Some(request.text.clone());
+        binding.external_edit = None;
         let path = binding.path.clone();
         if target.modified_tick() != request.tick {
             if request.rewrites_original {
@@ -1950,6 +1958,9 @@ impl Editor {
         }
         let target = &mut self.buffers[buffer];
         let base = target.text.clone();
+        if let Some(binding) = target.file.as_mut() {
+            binding.base = Some(base.clone());
+        }
         target.recovered = false;
         if target.auto_saved_since_save {
             target.auto_saved_since_save = false;

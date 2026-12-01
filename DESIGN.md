@@ -8,13 +8,14 @@ The primary use case. Every rule here serves Goal 1 (never lose work).
 
 - **Settle detection, not just debouncing.** Coalesce rapid writes into one reload, and only reload once the file has settled: same size and mtime across two checks a short interval apart. In-place writers are otherwise read half-written. Before a reload replaces a buffer the user has modified, re-check that the file is still settled.
 - **Latency trade-off is explicit.** The settle window sets the minimum reload latency. The default is tuned for "updates within a fraction of a second after the last write"; it is configurable.
-- **"Changed externally" markers** in the modeline and tree panel for files modified since last viewed.
-- **`emx diff-external`** shows a diff between the buffer's previous contents and the new disk contents.
-- **Reloads are undoable.** `C-/` restores the pre-reload state.
+- **External changes always land in the buffer.** The human never has to act for an outside writer's change to reach the buffer they are editing. An unmodified buffer is reloaded; a modified buffer gets the change merged into its unsaved edits, with overlapping edits shown as git-style conflict markers (section 3). There is no prompt.
+- **"Changed externally" markers.** The modeline shows `[ext]` on a buffer an outside writer has changed (reloaded, appended to, or merged into) since it was last saved, and `[ext: N conflicts]` when the last merge left conflict markers. The tree panel marks files changed since last viewed.
+- **`emx diff-external`** shows a diff between the buffer's contents before the last reload or merge and its contents now.
+- **Reloads and merges are undoable.** `C-/` restores the pre-reload (or pre-merge) state as one step.
 - **Undoing a reload does not silently clobber the agent.** If the user undoes a reload and then saves, `emx` warns that the save will overwrite newer disk content (the agent's write) and requires confirmation.
 - **Follow-edit mode:** optionally jump the viewport to the first changed hunk when a visible file changes on disk.
 - **Multi-file operations:** `git checkout`, rebase, stash, and multi-file agent edits reload all affected buffers consistently with a single summary notification.
-- **Notifications** are non-modal modeline/echo-area badges for external changes, conflicts, and background task completion, never blocking prompts.
+- **Notifications** are non-modal modeline/echo-area badges for external changes, conflicts, and background task completion, never blocking prompts. A merge that leaves conflict markers says so in the echo area.
 
 ## 2. Session Server and External Control
 
@@ -44,11 +45,28 @@ Client/server is the architecture from milestone 1, inspired by [herdr](https://
 - Filesystem watching via `notify` (inotify on Linux).
 - **Network and FUSE filesystems** (NFS, SMB, sshfs), where inotify misses changes: the filesystem type is detected with `statfs`. On those, only files with open buffers are polled (default every 2 s, configurable), and the tree panel refreshes on focus or on request, never by polling. The modeline shows that the buffer is polled. Settle detection tolerates coarse mtimes there by also comparing size and a tail hash.
 - **Unmodified buffer:** reload silently (after settle), preserving cursor position (anchored by line and surrounding context) and scroll.
-- **Modified buffer + disk change:** non-destructive conflict handling. Show an indicator in the modeline and offer `diff`, `reload (discard mine)`, or `keep mine`. Three-way merge is out of scope (VISION.md Non-Goals).
+- **Modified buffer + disk change: automatic three-way merge.** The buffer remembers its *base*: the text of the on-disk version it last read, reloaded, merged, or saved. Once the change settles, a worker reads the new file (*theirs*) and merges it with the buffer (*ours*) against the base, line by line (diff3, as `git merge-file` does):
+  - A region only one side changed takes that side's lines. A region both sides changed identically takes those lines once.
+  - A region both sides changed differently (overlapping or adjacent hunks, including two insertions at the same place) becomes a conflict:
+
+    ```
+    <<<<<<< buffer
+    the user's lines
+    =======
+    the file's lines
+    >>>>>>> disk
+    ```
+
+    Each side ends with a newline before the next marker line, even if it did not at end of file.
+  - The merged text replaces the buffer as one undoable change (undoing it marks the buffer as predating the disk, so a save then asks, as for an undone reload). It is journaled like any other replacement of the whole text. The buffer now records the new disk version and its base becomes that version; it stays modified, unless the merge equals the file, in which case it is an ordinary reload and the buffer is unmodified.
+  - Window points and starts move by line content, as for a reload. If the user types while the merge runs, its result is dropped and the merge starts again from the new text after the next settle window.
+  - The modeline shows `[ext]`, or `[ext: N conflicts]`; a merge with conflicts also posts an echo-area message. `emx events` reports every merge as an external change of kind `Merged` with its conflict count (protocol version 3). Resolving conflicts is ordinary editing; there is no merge tool (VISION.md Non-Goals).
+  - **When a merge cannot be done** the old behavior is the fallback: the buffer is left untouched and flagged `[CONFLICT]`, with `diff-external`, `revert-buffer` (discard mine), and `keep-mine` offered. This happens when the base is unknown (a buffer restored from the journal), when the base or buffer text can no longer be read (its file was rewritten in place and pieces of it are gone; see the recovered-buffer rule), when the buffer, base, or new file is larger than `in_memory_max`, or when `merge_external = false` in the config.
 - **Append-only growth:** treat a change as an append only when the inode is unchanged, the size grew, and a hash of the last 64 KB before the old end of file is unchanged. Then extend the buffer without re-reading; auto-scroll if the cursor is at the end (follow mode). Anything else is a full reload.
 - **Handles** atomic-replace saves (write-temp-and-rename), truncation (including `copytruncate` log rotation), deletion, and rename. A deleted file keeps its buffer and is flagged.
 - **Our own saves** are recognized and never trigger a reload loop.
 - **Directory panel** also updates live on create, delete, and rename.
+- **The `[ext]` indicator** is cleared when the user saves the buffer (including `C-x C-s` on a buffer with nothing to save) or reverts it with `revert-buffer`. Reloads asked for over the socket (`emx reload`) count as external changes and set it.
 
 ## 4. Emacs Keybindings
 
@@ -173,7 +191,7 @@ The author's usual stack is Go. Rust is chosen here for `regex-automata` (revers
 
 - **Tiered command list.** Tier 1: the everyday commands in section 4, which must match Emacs exactly. Tier 2: syntax-aware commands (indentation, comments), which must match closely for supported languages. Tier 3: any other Emacs command `emx` implements, best effort. Commands listed as out of scope in VISION.md are not implemented at any tier.
 - **Differential testing against real Emacs.** For each command test, run the same keystroke sequence through `emacs --batch -Q` with `execute-kbd-macro` and through `emx`, then compare buffer contents, point, mark, and kill ring. The tier-1 pass rate is a CI-enforced number; this turns "Emacs-native feel" into a measurement.
-- **Property tests and fuzzing** of the piece tree (random edit sequences against a naive reference), the line indexer, and the reload/conflict logic (random interleavings of user edits and external writes, asserting Goal 1: no content lost).
+- **Property tests and fuzzing** of the piece tree (random edit sequences against a naive reference), the line indexer, the three-way merge (a side equal to the base yields the other side; identical sides merge cleanly; a conflict keeps both sides' lines), and the reload/conflict logic (random interleavings of user edits and external writes, asserting Goal 1: no content lost).
 - **Terminal matrix, phased.** Keyboard input decoding sits behind a configurable interface so new encodings can be added without touching the command layer.
   - **First release (M1-M4):** terminals that speak the Kitty keyboard protocol (Kitty, WezTerm, Ghostty, foot), tested in CI. Other terminals are unsupported in this release: at startup `emx` queries for the protocol and, if the terminal does not answer, exits with an error naming the supported terminals.
   - **Next release (M5):** legacy Linux terminals (GNOME Terminal, Alacritty, xterm, Linux console) and tmux and screen (where the Kitty protocol often does not pass through, so legacy decoding applies even inside a Kitty terminal). The startup check stops being fatal: a terminal that does not answer the Kitty query falls back to legacy decoding. Each terminal joins the CI matrix when it lands.
@@ -183,7 +201,7 @@ The author's usual stack is Go. Rust is chosen here for `regex-automata` (revers
 ## 11. Configuration
 
 - Single optional file at `~/.config/emx/config.toml`.
-- Scope: keybinding overrides, keyboard input encoding, theme/colors, tab width and indent rules per filetype, panel defaults, mouse on/off, large-file thresholds, highlighting budget and limits, save policy, settle window, watcher mode and polling interval, journal fsync interval, search match-length cap.
+- Scope: keybinding overrides, keyboard input encoding, theme/colors, tab width and indent rules per filetype, panel defaults, mouse on/off, large-file thresholds, highlighting budget and limits, save policy, settle window, automatic merge of external changes (`merge_external`, default on), watcher mode and polling interval, journal fsync interval, search match-length cap.
 - No scripting. Anything requiring logic is a built-in feature, done through the socket API, or out of scope.
 - macOS: documents setting Option as Meta in Terminal.app and iTerm2; without it, `M-` keys fail silently.
 
@@ -191,7 +209,9 @@ The author's usual stack is Go. Rust is chosen here for `regex-automata` (revers
 
 The **first release** is M1 through M4: the first build others are asked to use daily. It supports Kitty-protocol terminals only. The **next release** is M5 through M7: Linux terminal coverage, the file panel with mouse support, and syntax highlighting. M8 onward ship after that. Dogfooding starts after M2.
 
-Status (2026-11-15): M1 through M10 are done; M5-M7 follow `docs/superpowers/plans/2026-11-15-emx-next-release.md`. The static x86_64 binary is 13 MB with the bundled grammars and `gix` (5 MB before them). Two parts of M8 are partial: Latin-1 and UTF-16 files are kept byte for byte (shown with escapes) rather than detected and converted, because a converted buffer's coding would also have to survive the edit journal's crash recovery; and macOS builds but is not tested at run time.
+Status (2026-12-01): M1 through M11 are done; M5-M7 follow `docs/superpowers/plans/2026-11-15-emx-next-release.md`. The static x86_64 binary is 13 MB with the bundled grammars and `gix` (5 MB before them). Two parts of M8 are partial: Latin-1 and UTF-16 files are kept byte for byte (shown with escapes) rather than detected and converted, because a converted buffer's coding would also have to survive the edit journal's crash recovery; and macOS builds but is not tested at run time.
+
+Revised 2026-12-01: an external change to a modified buffer is merged automatically (three-way, git-style conflict markers) instead of waiting for the user to choose; the flag-and-wait conflict UX remains only as the fallback when a merge cannot be done (M11).
 
 Revised 2026-11-15: terminal coverage moved ahead of the file panel; mouse support widened from the panel to the whole editor; sexp movement, fill, the help system, version control, running programs, LSP, three-way merge, and remote file support moved out of scope (VISION.md Non-Goals).
 
@@ -205,6 +225,7 @@ Revised 2026-11-15: terminal coverage moved ahead of the file panel; mouse suppo
 8. **Polish.** macOS Terminal.app and iTerm2, OSC 52 clipboard, themes, ANSI-color log view, encoding detection, binary-file view, per-filetype line-ending/tab/whitespace handling. (Packaging, static musl builds with `mimalloc` and `.deb`, shipped early with the first release.)
 9. **Agent patch API.** `emx apply-patch` with clean failure on mismatched hunks.
 10. **Later / optional.** Rectangle editing enhancements.
+11. **Automatic merge of external changes.** Three-way merge of a modified buffer with its changed file on a worker, git-style conflict markers, the `[ext]` / `[ext: N conflicts]` modeline indicator, the `Merged` event kind, the `merge_external` config switch, and property tests of the merge.
 
 TOML config is not a polish item: it lands incrementally from M1 as each configurable value appears.
 

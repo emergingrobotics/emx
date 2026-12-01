@@ -96,6 +96,31 @@ impl ExternalState {
     }
 }
 
+/// What outside writers did to a buffer's text since it was last saved,
+/// shown in the modeline (DESIGN section 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalEdit {
+    /// Reloaded, appended to, or merged into without conflicts.
+    Applied,
+    /// A merge left this many conflicts marked in the text.
+    Conflicts(usize),
+}
+
+impl ExternalEdit {
+    /// The marker after another external change: conflicts already marked
+    /// stay counted, since nothing says the user resolved them.
+    pub fn and_then(previous: Option<ExternalEdit>, conflicts: usize) -> ExternalEdit {
+        let earlier = match previous {
+            Some(ExternalEdit::Conflicts(count)) => count,
+            _ => 0,
+        };
+        match earlier + conflicts {
+            0 => ExternalEdit::Applied,
+            count => ExternalEdit::Conflicts(count),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Classification {
     Unchanged,
@@ -261,29 +286,103 @@ pub fn read_appended(
     }))
 }
 
+/// The outcome of merging a modified buffer with its changed file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// The merge is the file itself: the buffer is simply reloaded.
+    Disk,
+    /// The merged text and the byte ranges of the conflicts it marks.
+    Merged {
+        bytes: std::sync::Arc<[u8]>,
+        conflicts: Vec<Range<u64>>,
+    },
+    /// No merge could be made; the buffer is left alone and flagged.
+    Failed(String),
+}
+
 /// A file read again to replace its buffer's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reloaded {
     pub loaded: Loaded,
     /// Where each anchor (a window's point or start in the previous text)
-    /// goes in the new text, in the order given.
+    /// goes in the new text (the merged text, after a merge), in the
+    /// order given.
     pub anchors: Vec<u64>,
+    /// Set when a merge was asked for.
+    pub merge: Option<MergeOutcome>,
     /// The start of the line holding the first byte that differs, for
     /// follow-edit mode; `None` when the texts are equal or could not be
     /// compared.
     pub first_change: Option<u64>,
 }
 
+/// Runs a reload job: reads the file again and, when the job carries a
+/// base, merges the buffer's text with it.
+pub fn run_reload(job: &crate::event::ReloadJob, config: &Config) -> Result<Reloaded, String> {
+    reload_file(
+        &job.path,
+        config,
+        &job.previous,
+        &job.anchors,
+        job.base.as_ref(),
+    )
+}
+
+/// The whole of `text`, refused above `limit` bytes.
+fn read_whole(text: &Text, what: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if text.len() > limit {
+        return Err(format!("{what} is larger than {limit} bytes"));
+    }
+    let mut bytes = Vec::new();
+    text.read(0..text.len(), &mut bytes)
+        .map_err(|error| format!("{what} cannot be read: {error}"))?;
+    Ok(bytes)
+}
+
+/// Merges `previous` (the buffer) with `new` (the file) against `base`.
+fn merge_texts(previous: &Text, new: &Text, base: &Text, limit: u64) -> MergeOutcome {
+    let limit_read = |text: &Text, what: &str| read_whole(text, what, limit);
+    let texts = limit_read(base, "the version the buffer was based on").and_then(|base| {
+        let ours = limit_read(previous, "the buffer")?;
+        let theirs = limit_read(new, "the file")?;
+        Ok((base, ours, theirs))
+    });
+    let (base, ours, theirs) = match texts {
+        Ok(texts) => texts,
+        Err(message) => return MergeOutcome::Failed(message),
+    };
+    let merged = crate::merge::merge3(&base, &ours, &theirs);
+    if merged.bytes == theirs {
+        return MergeOutcome::Disk;
+    }
+    MergeOutcome::Merged {
+        bytes: merged.bytes.into(),
+        conflicts: merged.conflicts,
+    }
+}
+
+/// A merged text as the buffer holds it: in memory, with no file behind.
+pub fn merged_text(bytes: &std::sync::Arc<[u8]>) -> Text {
+    Text::from_original(emx_text::Sources::memory(bytes.clone()))
+}
+
 /// Reads `path` again for a reload and maps the anchors of `previous` onto
-/// the new text by line content.
+/// the new text by line content. With a `base`, the new text is the merge
+/// of `previous` and the file against it.
 pub fn reload_file(
     path: &Path,
     config: &Config,
     previous: &Text,
     anchors: &[u64],
+    base: Option<&Text>,
 ) -> Result<Reloaded, String> {
     let loaded = load_file(path, config).map_err(|error| error.to_string())?;
-    let new = Text::from_original(loaded.sources.clone());
+    let disk = Text::from_original(loaded.sources.clone());
+    let merge = base.map(|base| merge_texts(previous, &disk, base, config.in_memory_max));
+    let new = match &merge {
+        Some(MergeOutcome::Merged { bytes, .. }) => merged_text(bytes),
+        _ => disk,
+    };
     let anchors = anchors
         .iter()
         .map(|&position| {
@@ -299,6 +398,7 @@ pub fn reload_file(
     Ok(Reloaded {
         loaded,
         anchors,
+        merge,
         first_change,
     })
 }

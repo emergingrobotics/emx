@@ -38,7 +38,7 @@ Coding agents and build tools rewrite files in bursts, often several files at on
 
 ## Vision
 
-An agent rewrites six files while you have three of them open. Each buffer updates within a moment of the writes settling, the modeline and tree panel mark what changed, `emx diff-external` shows the hunks, and `C-/` takes any of it back. Nothing you had typed is lost. The agent itself can call `emx open src/main.rs:42` to show you where it is working.
+An agent rewrites six files while you have three of them open, one of them with edits you have not saved. Each buffer updates within a moment of the writes settling, with no prompt and nothing to press: the agent's changes are merged into your unsaved edits, and where both of you changed the same lines the buffer shows both versions between git-style conflict markers. The modeline marks every buffer an outside writer has changed, `emx diff-external` shows the hunks, and `C-/` takes any of it back. Nothing you had typed is lost, and nothing the agent wrote is hidden from you. The agent itself can call `emx open src/main.rs:42` to show you where it is working.
 
 The same binary, copied to a server or SBC, opens a 2 GB log over SSH instantly, navigates with `C-s`, `C-v`, `M-<`, `C-x C-f`, and follows the log as it grows. No config required, no scripting language, one static binary.
 
@@ -56,7 +56,7 @@ Goals are ranked. When two conflict, the higher one wins.
 1. **Never lose work.** Neither the user's edits nor an agent's writes are ever silently discarded. Every reload is undoable; every overwrite of newer disk content is a deliberate, warned action.
 2. **Always responsive.** The UI thread never blocks: no input lag at any file size, rendering never waits on I/O, multi-GB files open instantly and scroll smoothly. Where exact Emacs behavior would block (for example, highlighting every match in a 2 GB file on each keystroke), `emx` deviates from Emacs.
 3. **Emacs-native feel.** Keybindings, kill ring, mark ring, minibuffer, incremental search, universal argument, and undo behave as Emacs users expect, for the commands in the tier-1 list (DESIGN.md, Testing).
-4. **Live disk sync.** Buffers reflect external changes automatically, including bursts of agent writes and logs that are appended to.
+4. **Live disk sync.** Buffers reflect external changes automatically, including bursts of agent writes, logs that are appended to, and buffers with unsaved edits: the external change is merged in, never left waiting behind a prompt, and the modeline says an outside writer changed the buffer.
 5. **Drivable from outside.** A stable, versioned socket API lets agents, scripts, and other TUIs open files, trigger reloads, and subscribe to events.
 6. **File panel, zero-config, single static binary.** A toggleable tree panel with git status; sensible defaults with optional TOML config; no runtime dependencies, easy to `scp` anywhere.
 
@@ -66,7 +66,7 @@ Goals are ranked. When two conflict, the higher one wins.
 - No Org-mode, Magit, Gnus, or other Emacs applications.
 - Not a GUI editor and not an IDE: an editor only. Tree-sitter is used for highlighting, indentation, and comments; there is no LSP client, completion popup, diagnostics, or go-to-definition.
 - No running programs: no `compile`, `grep`, `shell`, `eshell`, `term`, `gdb`, or `shell-command` (`M-!`).
-- No version control: no `vc` (`C-x v`), `ediff`, or `smerge`, and no three-way merge of on-disk conflicts (the conflict UX is diff / reload / keep mine). The file panel's read-only git status markers stay.
+- No version control: no `vc` (`C-x v`), `ediff`, or `smerge`, and no interactive merge tool. External changes are merged into a modified buffer automatically (Capabilities, item 1); overlapping edits are left as git-style conflict markers for the user to resolve by ordinary editing. The file panel's read-only git status markers stay.
 - No remote file editing (Emacs's TRAMP). `emx` opens files through the local filesystem only; to edit on another machine, SSH to it and run `emx` there.
 - No built-in help system: no `C-h` prefix, `describe-key`, `describe-function`, tutorial, or Info.
 - No sexp movement (`C-M-f/b`) or filling (`M-q`).
@@ -81,7 +81,7 @@ Goals are ranked. When two conflict, the higher one wins.
 
 What users get. Each item links to its design.
 
-1. **Agent-aware external edits.** Buffers update once an agent's writes settle; changed files are marked; every reload is diffable and undoable; nothing the user typed is lost. ([DESIGN.md section 1](DESIGN.md#1-external-edits-and-agent-workflows))
+1. **Agent-aware external edits.** Buffers update once an agent's writes settle, whether or not they hold unsaved edits: a modified buffer gets the external change merged in, with overlapping edits shown as git-style conflict markers (`<<<<<<<`, `=======`, `>>>>>>>`). The modeline marks a buffer an outside writer changed until it is saved; every reload and merge is diffable and undoable; nothing the user typed is lost. ([DESIGN.md section 1](DESIGN.md#1-external-edits-and-agent-workflows))
 2. **Persistent sessions and a socket API.** Sessions survive SSH drops and daemon crashes; several terminals can share one session; agents and scripts drive the editor with `emx open`, `emx reload`, `emx events`. ([section 2](DESIGN.md#2-session-server-and-external-control))
 3. **Live reload from disk**, including logs that grow, atomic saves, truncation, and network filesystems. ([section 3](DESIGN.md#3-live-reload-from-disk))
 4. **Emacs keybindings** for everyday editing, with vertical minibuffer completion and Emacs's undo model. ([section 4](DESIGN.md#4-emacs-keybindings))
@@ -104,6 +104,7 @@ What users get. Each item links to its design.
 - **First release (milestones M1-M4):** core and session server, agent-aware live reload, Emacs tier-1 parity, and large-file support, on Kitty-protocol terminals. Dogfooding starts after M2.
 - **Next release (M5-M7, done):** Linux terminal coverage (GNOME Terminal, Alacritty, xterm, the Linux console, tmux, screen), the file panel with mouse support, and tree-sitter syntax highlighting.
 - **After that (done):** polish (OSC 52 clipboard, themes, ANSI-color log view, binary files, per-file-type settings, macOS builds), the agent patch API (`emx apply-patch`), and more rectangle commands.
+- **M11:** external changes merged automatically into modified buffers, with git-style conflict markers and a modeline indicator.
 
 Full milestone contents are in [DESIGN.md section 12](DESIGN.md#12-milestones).
 
@@ -119,6 +120,7 @@ Resolved from the original risks list (2026-11-13).
 | Daemon lifetime | Exits when the last client detaches and no buffer has unsaved edits, after a grace period. |
 | Crash durability | Per-buffer edit journal with batched fsync; a daemon crash loses nothing. |
 | Edit API | Disk-only in v1; `emx apply-patch` in M9; no general edit API. |
+| External change to a modified buffer | Revised 2026-12-01: merged automatically (three-way, against the version the buffer last read or saved); overlaps become git-style conflict markers in the buffer; the modeline shows `[ext]` until the buffer is saved. Replaces the earlier flag-and-wait conflict UX (diff / reload / keep mine), which remains only where a merge cannot be done. |
 | Minibuffer completion | Vertical incremental (fido-vertical / vertico style). |
 | Bidirectional text | Out of scope; logical-order display, correct round-trip. |
 | Terminals | Pluggable input decoding. First release: Kitty-protocol terminals only. Legacy Linux terminals and tmux/screen in M5; macOS in M8. |

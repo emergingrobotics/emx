@@ -121,6 +121,22 @@ Run `emx --help` or `emx help COMMAND` for details. Key bindings can be overridd
 
 The config is read when the session server starts, not by each new `emx`: every later `emx` attaches to the running server. After changing it, close every emx (`C-x C-c`) and the server exits 3 seconds later, unless a buffer has unsaved changes; the next `emx` reads the new config.
 
+### When an agent changes a file you have open
+
+You never have to do anything for a change made on disk to reach your buffer. A buffer with no unsaved edits is reloaded. A buffer with unsaved edits gets the change merged into them: edits to different parts of the file just combine, and where you and the other writer changed the same lines, the buffer shows both versions the way `git` does:
+
+```
+<<<<<<< buffer
+your lines
+=======
+the file's lines
+>>>>>>> disk
+```
+
+Resolve a conflict by editing the text, then save. The file on disk is never written for you.
+
+The modeline shows `[ext]` on a buffer an outside writer has changed, or `[ext: N conflicts]` when a merge left conflict markers; it stays until you save (`C-x C-s`, even with nothing to save). `C-/` takes back a reload or merge in one step, and `M-x diff-external` shows what it changed. To have modified buffers only flagged `[CONFLICT]` instead of merged, as before, set `merge_external = false` in the config; files larger than `in_memory_max` (16 MiB) are always only flagged.
+
 ### File panel
 
 `F8` opens a file tree on the left, rooted at the project (the nearest directory holding `.git`). Files ignored by git are hidden. The first column shows git status (`M` modified, `A` added, `?` untracked, rolled up to directories), and `*` marks files changed on disk since you last looked at them. The panel updates as files are created, deleted or renamed.

@@ -14,7 +14,7 @@ use crate::editor::Editor;
 use crate::event::ClientId;
 use crate::faces::FaceSpans;
 use crate::paren::{ParenMatch, show_paren};
-use crate::reload::ExternalState;
+use crate::reload::{ExternalEdit, ExternalState};
 use crate::window::{
     CONTINUATION_GLYPH, CursorTracker, Fetch, LineEvent, ScreenLine, TRUNCATION_GLYPH, WindowArea,
     WindowId, frame_layout, not_cached_block, unit_glyphs,
@@ -47,8 +47,11 @@ const MODELINE_DAMAGED: &str = "[DAMAGED] ";
 /// The buffer is modified and its file changed on disk.
 const MODELINE_CONFLICT: &str = "[CONFLICT] ";
 const MODELINE_DELETED: &str = "[DELETED] ";
-/// The file was reloaded (or grew) while no window showed the buffer.
+/// An outside writer changed the buffer (reloaded, appended to, or merged
+/// into it) since it was last saved, or while no window showed it.
 const MODELINE_CHANGED: &str = "[ext] ";
+/// The last merge of an outside change left one conflict marked.
+const MODELINE_ONE_CONFLICT: &str = "[ext: 1 conflict] ";
 /// The visited file is polled, not watched (DESIGN section 3).
 const MODELINE_POLLED: &str = "[poll] ";
 /// Added to the mode name while the visited file is being read.
@@ -754,9 +757,13 @@ fn external_badge(binding: &FileBinding) -> Option<String> {
         ExternalState::Conflict { .. } => Some(MODELINE_CONFLICT.to_string()),
         ExternalState::Deleted => Some(MODELINE_DELETED.to_string()),
         ExternalState::Renamed(to) => Some(format!("[MOVED to {}] ", to.display())),
-        ExternalState::Clean | ExternalState::KeepMine { .. } if binding.changed_since_viewed => {
-            Some(MODELINE_CHANGED.to_string())
-        }
+        ExternalState::Clean | ExternalState::KeepMine { .. } => match binding.external_edit {
+            Some(ExternalEdit::Conflicts(1)) => Some(MODELINE_ONE_CONFLICT.to_string()),
+            Some(ExternalEdit::Conflicts(count)) => Some(format!("[ext: {count} conflicts] ")),
+            Some(ExternalEdit::Applied) => Some(MODELINE_CHANGED.to_string()),
+            None if binding.changed_since_viewed => Some(MODELINE_CHANGED.to_string()),
+            None => None,
+        },
         _ => None,
     }
 }
