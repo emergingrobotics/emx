@@ -245,15 +245,13 @@ make prereqs      # installs missing tools: musl targets, cargo-zigbuild, zig, g
 make snapshot     # builds everything into dist/ and publishes nothing
 ```
 
-To release, set the workspace `version` in `Cargo.toml`, commit and push, then tag that commit with the same version and run the release:
+To release, set the new version in `Cargo.toml` (the workspace `version` and the internal crates' versions under `[workspace.dependencies]`), commit it on `main`, and run:
 
 ```sh
-git tag -a vX.Y.Z -m "emx X.Y.Z"
-git push origin vX.Y.Z
 make release
 ```
 
-`make release` refuses to run unless HEAD carries the `v` tag matching `Cargo.toml`, since that version is what `emx --version` reports. The release needs a GitHub token that can write to this repository and to the tap. `make release` uses `GITHUB_TOKEN` if it is set, otherwise `gh auth token`, so a logged-in `gh` is enough (`HOMEBREW_TAP_TOKEN`, if set, is used for the tap push only). `gh auth token` itself returns `GH_TOKEN` or `GITHUB_TOKEN` when either is set in the shell, so a stale one there gives `401 Bad credentials`: unset it and run again. If the GitHub release is created but the formula push fails, do not run the release again; open a pull request to the tap with `dist/homebrew/Formula/emx.rb` instead.
+`make release` is the whole release: it tags HEAD `vX.Y.Z` from `Cargo.toml` (the version `emx --version` reports), pushes `main` and the tag, and publishes. It refuses, changing nothing, unless the tree is clean, the branch is `main`, and `main` is not behind `origin/main`; it also refuses when `vX.Y.Z` already exists on another commit, which means the version was not bumped. A tag already at HEAD is reused, so it can be run again after a failure that happened before publishing. The release needs a GitHub token that can write to this repository and to the tap. `make release` uses `GITHUB_TOKEN` if it is set, otherwise `gh auth token`, so a logged-in `gh` is enough (`HOMEBREW_TAP_TOKEN`, if set, is used for the tap push only). `gh auth token` itself returns `GH_TOKEN` or `GITHUB_TOKEN` when either is set in the shell, so a stale one there gives `401 Bad credentials`: unset it and run again. If the GitHub release is created but the formula push fails, do not run the release again; open a pull request to the tap with `dist/homebrew/Formula/emx.rb` instead.
 
 ## Documentation
 
