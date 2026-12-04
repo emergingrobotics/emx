@@ -159,8 +159,10 @@ deb: snapshot
 
 # The whole release from a clean, up-to-date $(RELEASE_BRANCH) checkout: tags
 # HEAD v<Cargo.toml version> (reusing that tag only if it already points at
-# HEAD), pushes the branch and the tag, then publishes with goreleaser. The
-# version is not bumped here: set it in Cargo.toml (workspace version and the
+# HEAD), pushes the branch and the tag, then publishes with goreleaser. Only
+# that tag is checked, locally and on origin; other tags are not fetched, so
+# an old tag that differs locally cannot block a release. The version is not
+# bumped here: set it in Cargo.toml (workspace version and the
 # internal crates' versions), commit, then run this. The token publishes the
 # release and pushes the formula to gherlein/homebrew-tap. It comes from
 # GITHUB_TOKEN if set, else from gh auth token, so a logged-in gh is all a
@@ -169,11 +171,15 @@ deb: snapshot
 release: prereqs
 	@test -z "$$(git status --porcelain)" || { echo "working tree is not clean: commit or stash first"; exit 1; }
 	@test "$$(git rev-parse --abbrev-ref HEAD)" = "$(RELEASE_BRANCH)" || { echo "releases are made from $(RELEASE_BRANCH); switch to it first"; exit 1; }
-	git fetch --quiet --tags origin $(RELEASE_BRANCH)
+	git fetch origin $(RELEASE_BRANCH)
 	@git merge-base --is-ancestor origin/$(RELEASE_BRANCH) HEAD || { echo "HEAD is behind origin/$(RELEASE_BRANCH): pull first"; exit 1; }
-	@tag=v$(EMX_VERSION); \
+	@tag=v$(EMX_VERSION); head=$$(git rev-parse HEAD); \
+	remote=$$(git ls-remote origin "refs/tags/$$tag" "refs/tags/$$tag^{}" | tail -n 1 | cut -f 1); \
+	test -z "$$remote" || test "$$remote" = "$$head" || { \
+		echo "tag $$tag already exists on origin on another commit: bump the version in Cargo.toml"; exit 1; \
+	}; \
 	if git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null; then \
-		test "$$(git rev-list -n 1 "$$tag")" = "$$(git rev-parse HEAD)" || { \
+		test "$$(git rev-list -n 1 "$$tag")" = "$$head" || { \
 			echo "tag $$tag already exists on another commit: bump the version in Cargo.toml"; exit 1; \
 		}; \
 		echo "tag $$tag already points at HEAD"; \
