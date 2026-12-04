@@ -238,12 +238,10 @@ To release, set the workspace `version` in `Cargo.toml`, commit and push, then t
 ```sh
 git tag -a vX.Y.Z -m "emx X.Y.Z"
 git push origin vX.Y.Z
-export GITHUB_TOKEN=$(gh auth token)
-export HOMEBREW_TAP_TOKEN=$GITHUB_TOKEN
 make release
 ```
 
-`make release` refuses to run unless HEAD carries the `v` tag matching `Cargo.toml`, since that version is what `emx --version` reports. Both tokens are needed: without `HOMEBREW_TAP_TOKEN` the GitHub release is created but the formula push fails with `401 Bad credentials`. In that case do not run the release again; open a pull request to the tap with `dist/homebrew/Formula/emx.rb` instead.
+`make release` refuses to run unless HEAD carries the `v` tag matching `Cargo.toml`, since that version is what `emx --version` reports. The release needs a GitHub token that can write to this repository and to the tap. `make release` uses `GITHUB_TOKEN` if it is set, otherwise `gh auth token`, so a logged-in `gh` is enough (`HOMEBREW_TAP_TOKEN`, if set, is used for the tap push only). `gh auth token` itself returns `GH_TOKEN` or `GITHUB_TOKEN` when either is set in the shell, so a stale one there gives `401 Bad credentials`: unset it and run again. If the GitHub release is created but the formula push fails, do not run the release again; open a pull request to the tap with `dist/homebrew/Formula/emx.rb` instead.
 
 ## Documentation
 
