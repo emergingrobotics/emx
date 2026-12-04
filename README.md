@@ -122,6 +122,18 @@ git diff FILE | emx apply-patch FILE   # apply a unified diff to FILE's open buf
 
 `emx apply-patch` puts the hunks into the open buffer, on top of any unsaved edits, as one change that `C-/` undoes. If any hunk does not apply, nothing changes and it exits with an error. It never saves.
 
+### The agent skill
+
+emx carries a skill inside its binary that teaches a coding agent to drive it with the commands above. Install it into the agent-neutral skills store, then let skills-mapper (`sm`) mirror it into each agent's skills folder:
+
+```sh
+emx install-skill        # writes using-emx into the skills store
+sm sync                  # mirrors the store into ~/.claude/skills and the other agents
+emx print-skill          # prints the skill's SKILL.md; installs nothing
+```
+
+The store is `$SM_DEFAULT_STORE_DIR` if set, else `$XDG_DATA_HOME/skills`, else `~/.local/share/skills`. Running `install-skill` again over an identical copy changes nothing. If a different `using-emx` is already there (an older emx's, or one you edited), it refuses with exit status 3; `emx install-skill --force` replaces it. Without skills-mapper, copy or link `~/.local/share/skills/using-emx` into your agent's skills folder yourself.
+
 Run `emx --help` or `emx help COMMAND` for details. Key bindings can be overridden in `~/.config/emx/config.toml`. `M-x` is Alt+x, or Esc then x (not both).
 
 The config is read when the session server starts, not by each new `emx`: every later `emx` attaches to the running server. After changing it, close every emx (`C-x C-c`) and the server exits 3 seconds later, unless a buffer has unsaved changes; the next `emx` reads the new config.

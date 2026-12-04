@@ -15,6 +15,7 @@ use emx::cli::{self, Tool};
 use emx::client::{self, ClientOptions};
 use emx::noserver;
 use emx::server::{self, ServerOptions};
+use emx::skill;
 
 #[derive(Parser)]
 #[command(version, about, args_conflicts_with_subcommands = true)]
@@ -82,6 +83,22 @@ enum Command {
     /// of unsaved edits, as one undoable change; fails without changing
     /// anything if a hunk does not apply. Never saves.
     ApplyPatch { file: OsString },
+    /// Install the agent skill for using emx into the skills store, for
+    /// `sm sync` to mirror into every agent.
+    ///
+    /// The store is $SM_DEFAULT_STORE_DIR if set, else
+    /// $XDG_DATA_HOME/skills, else ~/.local/share/skills; the skill goes
+    /// in its using-emx directory. An identical copy already there is left
+    /// as it is. Exit status: 0 installed or already installed, 1 failure,
+    /// 2 usage error, 3 refused (a different copy is installed and --force
+    /// was not given).
+    InstallSkill {
+        /// Replace a different copy of the skill already in the store.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Write the agent skill's SKILL.md to stdout, installing nothing.
+    PrintSkill,
 }
 
 fn main() -> ExitCode {
@@ -103,6 +120,8 @@ fn main() -> ExitCode {
         Some(Command::Events) => cli::run(Tool::Events),
         Some(Command::DiffExternal { file }) => cli::run(Tool::DiffExternal { file }),
         Some(Command::ApplyPatch { file }) => cli::run(Tool::ApplyPatch { file }),
+        Some(Command::InstallSkill { force }) => skill::install_skill(force),
+        Some(Command::PrintSkill) => skill::print_skill(),
         None if cli.no_server => noserver::run(&cli.files),
         None => client::run(ClientOptions {
             files: cli.files,
