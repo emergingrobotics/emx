@@ -20,3 +20,6 @@ bench/corpus/
 *.pem
 *.key
 *.p12
+
+# Release packages
+*.deb
