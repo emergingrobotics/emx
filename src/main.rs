@@ -86,16 +86,22 @@ enum Command {
     /// Install the agent skill for using emx into the skills store, for
     /// `sm sync` to mirror into every agent.
     ///
-    /// The store is $SM_DEFAULT_STORE_DIR if set, else
-    /// $XDG_DATA_HOME/skills, else ~/.local/share/skills; the skill goes
-    /// in its using-emx directory. An identical copy already there is left
-    /// as it is. Exit status: 0 installed or already installed, 1 failure,
-    /// 2 usage error, 3 refused (a different copy is installed and --force
-    /// was not given).
+    /// The store is $SM_DEFAULT_STORE_DIR if set, else ~/skills; the skill
+    /// goes in its using-emx directory. --dir DIR installs into DIR
+    /// instead, for this run only (~ expands to HOME; a relative DIR is
+    /// taken from the current directory; an empty DIR is a usage error).
+    /// DIR is not the store: sm reads it only once a config lists it in
+    /// "sources". An identical copy already there is left as it is. Exit
+    /// status: 0 installed or already installed, 1 failure, 2 usage error,
+    /// 3 refused (a different copy is installed and --force was not given).
     InstallSkill {
         /// Replace a different copy of the skill already in the store.
         #[arg(short, long)]
         force: bool,
+        /// Install into DIR instead of the store (sm reads it only once a
+        /// config lists it).
+        #[arg(long, value_name = "DIR")]
+        dir: Option<std::path::PathBuf>,
     },
     /// Write the agent skill's SKILL.md to stdout, installing nothing.
     PrintSkill,
@@ -120,7 +126,7 @@ fn main() -> ExitCode {
         Some(Command::Events) => cli::run(Tool::Events),
         Some(Command::DiffExternal { file }) => cli::run(Tool::DiffExternal { file }),
         Some(Command::ApplyPatch { file }) => cli::run(Tool::ApplyPatch { file }),
-        Some(Command::InstallSkill { force }) => skill::install_skill(force),
+        Some(Command::InstallSkill { force, dir }) => skill::install_skill(force, dir.as_deref()),
         Some(Command::PrintSkill) => skill::print_skill(),
         None if cli.no_server => noserver::run(&cli.files),
         None => client::run(ClientOptions {

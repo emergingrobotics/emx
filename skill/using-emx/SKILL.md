@@ -174,8 +174,8 @@ emx install-skill --force    # replace a different copy already installed
 ```
 
 `install-skill` writes `using-emx` into the skills store:
-`$SM_DEFAULT_STORE_DIR` if set, else `$XDG_DATA_HOME/skills`, else
-`~/.local/share/skills`. Then `sm sync` (skills-mapper) mirrors it into each
+`$SM_DEFAULT_STORE_DIR` if set, else `~/skills` (`--dir DIR` installs into
+`DIR` instead, for one run). Then `sm sync` (skills-mapper) mirrors it into each
 agent's own skills folder, such as `~/.claude/skills`. An identical copy
 already installed is left alone; a different one is refused with exit status
 `3` unless `--force` is given. Other failures exit `1`.

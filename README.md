@@ -132,7 +132,7 @@ sm sync                  # mirrors the store into ~/.claude/skills and the other
 emx print-skill          # prints the skill's SKILL.md; installs nothing
 ```
 
-The store is `$SM_DEFAULT_STORE_DIR` if set, else `$XDG_DATA_HOME/skills`, else `~/.local/share/skills`. Running `install-skill` again over an identical copy changes nothing. If a different `using-emx` is already there (an older emx's, or one you edited), it refuses with exit status 3; `emx install-skill --force` replaces it. Without skills-mapper, copy or link `~/.local/share/skills/using-emx` into your agent's skills folder yourself.
+The store is `$SM_DEFAULT_STORE_DIR` if set, else `~/skills`; `emx install-skill --dir DIR` installs into `DIR` instead, for that run only. Running `install-skill` again over an identical copy changes nothing. If a different `using-emx` is already there (an older emx's, or one you edited), it refuses with exit status 3; `emx install-skill --force` replaces it. Without skills-mapper, copy or link `~/skills/using-emx` into your agent's skills folder yourself.
 
 Run `emx --help` or `emx help COMMAND` for details. Key bindings can be overridden in `~/.config/emx/config.toml`. `M-x` is Alt+x, or Esc then x (not both).
 

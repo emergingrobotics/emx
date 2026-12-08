@@ -10,6 +10,7 @@ use emx::skill::{REFUSED_EXIT, SKILL_FILE, SKILL_NAME, STORE_ENV};
 
 const SUCCESS: i32 = 0;
 const FAILURE: i32 = 1;
+const USAGE: i32 = 2;
 const REFUSED: i32 = REFUSED_EXIT as i32;
 const WORLD_WRITABLE: u32 = 0o002;
 
@@ -19,6 +20,7 @@ fn emx(home: &Path, variables: &[(&str, &Path)], arguments: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_emx"));
     command
         .args(arguments)
+        .current_dir(home)
         .env("HOME", home)
         .env_remove("XDG_DATA_HOME")
         .env_remove(STORE_ENV);
@@ -33,7 +35,7 @@ fn status(output: &Output) -> i32 {
 }
 
 fn default_target(home: &Path) -> PathBuf {
-    home.join(".local/share/skills").join(SKILL_NAME)
+    home.join("skills").join(SKILL_NAME)
 }
 
 fn print_skill(home: &Path) -> Vec<u8> {
@@ -197,17 +199,51 @@ fn store_variable_wins_and_bad_values_fail() {
 }
 
 #[test]
-fn xdg_data_home_is_used_without_the_variable() {
+fn legacy_xdg_data_home_is_never_written() {
     let home = tempfile::tempdir().expect("tempdir");
     let data = home.path().join("data");
     let output = emx(home.path(), &[("XDG_DATA_HOME", &data)], &["install-skill"]);
     assert_eq!(status(&output), SUCCESS, "{output:?}");
+    assert!(default_target(home.path()).join(SKILL_FILE).exists());
+    assert!(!data.exists(), "wrote under the legacy XDG_DATA_HOME");
+}
+
+#[test]
+fn dir_wins_expands_tilde_and_takes_relative_paths() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let store = home.path().join("store");
+    let absolute = home.path().join("absolute");
+    let cases: [(&str, PathBuf); 3] = [
+        (absolute.to_str().expect("utf-8"), absolute.clone()),
+        ("~/tilde", home.path().join("tilde")),
+        ("relative", home.path().join("relative")),
+    ];
+    for (dir, want) in cases {
+        let output = emx(
+            home.path(),
+            &[(STORE_ENV, &store)],
+            &["install-skill", "--dir", dir],
+        );
+        assert_eq!(status(&output), SUCCESS, "{dir}: {output:?}");
+        assert_eq!(
+            fs::read(want.join(SKILL_NAME).join(SKILL_FILE)).expect("installed SKILL.md"),
+            print_skill(home.path()),
+            "{dir}"
+        );
+    }
+    assert!(!store.exists(), "--dir must win over {STORE_ENV}");
     assert!(
-        data.join("skills")
-            .join(SKILL_NAME)
-            .join(SKILL_FILE)
-            .exists()
+        !home.path().join("skills").exists(),
+        "--dir must win over ~/skills"
     );
+}
+
+#[test]
+fn empty_dir_is_a_usage_error() {
+    let home = tempfile::tempdir().expect("tempdir");
+    let output = emx(home.path(), &[], &["install-skill", "--dir", ""]);
+    assert_eq!(status(&output), USAGE, "{output:?}");
+    assert!(entries(home.path()).is_empty(), "empty --dir wrote files");
 }
 
 #[test]

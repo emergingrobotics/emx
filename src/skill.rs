@@ -1,12 +1,13 @@
 //! The agent skill emx carries inside its binary, and the `install-skill`
 //! and `print-skill` tools that hand it out, per the Skill
-//! Self-Installation Specification
-//! (github.com/gherlein/skill-embedding-standard): `install-skill` writes it
+//! Self-Installation Specification v0.7 and the Skills Directory
+//! Specification v0.4 (github.com/gherlein/skill-embedding-standard):
+//! `install-skill` writes it
 //! into the agent-neutral skills store, where skills-mapper (`sm sync`)
 //! mirrors it into every agent's own skills folder.
 //!
-//! The store is resolved from the environment on every run and nothing
-//! else is read: no config file, no network. The skill is written
+//! The store is resolved from `--dir` or the environment on every run and
+//! nothing else is read: no config file, no network. The skill is written
 //! crash-safely: staged beside the store and renamed into place, so the
 //! store never holds a partial skill directory.
 
@@ -38,8 +39,6 @@ const SKILL_FILES: &[(&str, &[u8])] =
     &[(SKILL_FILE, include_bytes!("../skill/using-emx/SKILL.md"))];
 
 const HOME: &str = "HOME";
-const XDG_DATA_HOME: &str = "XDG_DATA_HOME";
-const HOME_DATA: &str = ".local/share";
 const STORE_SUBDIRECTORY: &str = "skills";
 const HOME_PREFIX: &str = "~/";
 const HOME_ALONE: &str = "~";
@@ -82,9 +81,16 @@ pub fn print_skill() -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `emx install-skill [--force]`, in the process environment.
-pub fn install_skill(force: bool) -> anyhow::Result<ExitCode> {
-    let store = store_dir_with(&|name| std::env::var_os(name))?;
+/// `emx install-skill [--dir DIR] [--force]`, in the process environment.
+pub fn install_skill(force: bool, dir: Option<&Path>) -> anyhow::Result<ExitCode> {
+    let env = |name: &str| std::env::var_os(name);
+    let store = match dir {
+        Some(dir) => {
+            let cwd = std::env::current_dir().context("finding the current directory")?;
+            dir_store_with(dir.as_os_str(), &env, &cwd)?
+        }
+        None => store_dir_with(&env)?,
+    };
     let target = store.join(SKILL_NAME);
     match install_into(&store, force)? {
         InstallOutcome::Installed => println!("installed {SKILL_NAME} in {}", target.display()),
@@ -106,8 +112,9 @@ pub fn install_skill(force: bool) -> anyhow::Result<ExitCode> {
 
 /// The store `install-skill` writes to, before symlinks are resolved:
 /// `SM_DEFAULT_STORE_DIR` if set (a leading `~/` is `HOME`), else
-/// `$XDG_DATA_HOME/skills`, else `$HOME/.local/share/skills`. An empty or
-/// relative `SM_DEFAULT_STORE_DIR` is an error, never a reason to fall back.
+/// `$HOME/skills`. An empty or relative `SM_DEFAULT_STORE_DIR` is an error,
+/// never a reason to fall back. The legacy `$XDG_DATA_HOME/skills` is never
+/// chosen: only an explicit `--dir` or `SM_DEFAULT_STORE_DIR` can name it.
 pub fn store_dir_with(env: &dyn Fn(&str) -> Option<OsString>) -> anyhow::Result<PathBuf> {
     if let Some(value) = env(STORE_ENV) {
         if value.is_empty() {
@@ -122,12 +129,26 @@ pub fn store_dir_with(env: &dyn Fn(&str) -> Option<OsString>) -> anyhow::Result<
         }
         return Ok(store);
     }
-    if let Some(data) = env(XDG_DATA_HOME).map(PathBuf::from)
-        && data.is_absolute()
-    {
-        return Ok(data.join(STORE_SUBDIRECTORY));
+    Ok(home(env)?.join(STORE_SUBDIRECTORY))
+}
+
+/// The folder `install-skill --dir DIR` writes to, instead of the store: a
+/// leading `~/` (or exactly `~`) is `HOME` and a relative `DIR` is taken from
+/// `cwd`. An empty `DIR` is an error; it never means "the default store".
+pub fn dir_store_with(
+    dir: &std::ffi::OsStr,
+    env: &dyn Fn(&str) -> Option<OsString>,
+    cwd: &Path,
+) -> anyhow::Result<PathBuf> {
+    if dir.is_empty() {
+        bail!("--dir must not be empty");
     }
-    Ok(home(env)?.join(HOME_DATA).join(STORE_SUBDIRECTORY))
+    let dir = expand_home(&dir.to_os_string(), env)?;
+    Ok(if dir.is_absolute() {
+        dir
+    } else {
+        cwd.join(dir)
+    })
 }
 
 /// `~` or a leading `~/` becomes `HOME`; nothing else is expanded.
@@ -400,18 +421,14 @@ mod tests {
         let resolve = |variables: &[(&str, &str)]| store_dir_with(&environment(variables));
         assert_eq!(
             resolve(&[(HOME, "/h")]).expect("home"),
-            PathBuf::from("/h/.local/share/skills")
+            PathBuf::from("/h/skills")
         );
         assert_eq!(
-            resolve(&[(HOME, "/h"), (XDG_DATA_HOME, "/d")]).expect("xdg"),
-            PathBuf::from("/d/skills")
+            resolve(&[(HOME, "/h"), ("XDG_DATA_HOME", "/d")]).expect("legacy xdg ignored"),
+            PathBuf::from("/h/skills")
         );
         assert_eq!(
-            resolve(&[(HOME, "/h"), (XDG_DATA_HOME, "relative")]).expect("relative xdg ignored"),
-            PathBuf::from("/h/.local/share/skills")
-        );
-        assert_eq!(
-            resolve(&[(HOME, "/h"), (XDG_DATA_HOME, "/d"), (STORE_ENV, "/s")]).expect("override"),
+            resolve(&[(HOME, "/h"), ("XDG_DATA_HOME", "/d"), (STORE_ENV, "/s")]).expect("override"),
             PathBuf::from("/s")
         );
         assert_eq!(
@@ -433,6 +450,25 @@ mod tests {
         assert!(relative.to_string().contains(STORE_ENV), "{relative}");
         let other_user = resolve(&[(HOME, "/h"), (STORE_ENV, "~bob/s")]).expect_err("~user");
         assert!(other_user.to_string().contains(STORE_ENV), "{other_user}");
+    }
+
+    #[test]
+    fn dir_expands_tilde_and_resolves_relative() {
+        let env = environment(&[(HOME, "/h")]);
+        let cwd = Path::new("/work");
+        let resolve = |dir: &str| dir_store_with(std::ffi::OsStr::new(dir), &env, cwd);
+        assert_eq!(resolve("/abs").expect("absolute"), PathBuf::from("/abs"));
+        assert_eq!(resolve("~").expect("bare tilde"), PathBuf::from("/h"));
+        assert_eq!(resolve("~/t").expect("tilde"), PathBuf::from("/h/t"));
+        assert_eq!(
+            resolve("rel").expect("relative"),
+            PathBuf::from("/work/rel")
+        );
+        assert_eq!(
+            resolve("~bob/x").expect("~user literal"),
+            PathBuf::from("/work/~bob/x")
+        );
+        assert!(resolve("").is_err(), "empty --dir");
     }
 
     #[test]
